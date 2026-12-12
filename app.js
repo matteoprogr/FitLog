@@ -1,6 +1,7 @@
 import { initialState, openStorage, validateBackup } from './storage.js';
 import { clock, elapsed, setupTimer } from './timer.js';
 import { mealsForDate, plannedVersion, setDailyOverride, setDailySkip, setPlannedVersion, setRecurringMeal, weekday } from './meal-plan.js';
+import { DAYS, SET_KINDS, WORKOUT_TYPES, importFormats, parseImport } from './imports.js';
 
 const $ = selector => document.querySelector(selector);
 const view = $('#view');
@@ -52,7 +53,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, char =>
 const clean = value => value.trim();
 const number = value => value === '' || value === null ? null : Number(value);
 const byNewest = (a, b) => b.date.localeCompare(a.date);
-const types = ['Sala pesi', 'Circuito', 'Cardio', 'Altro'];
+const types = WORKOUT_TYPES;
 const metrics = { load: 'Carico e ripetizioni', reps: 'Ripetizioni', time: 'Tempo', distance: 'Distanza' };
 const options = (values, selected) => Object.entries(values).map(([key, label]) =>
   `<option value="${esc(key)}"${key === selected ? ' selected' : ''}>${esc(label)}</option>`).join('');
@@ -127,6 +128,7 @@ const historyPages = { workout: 0, weight: 0 };
 const chartData = new Map();
 let historyType = '';
 let timer;
+let fileImport = null;
 let installPrompt;
 let installRequested = false;
 let installedHere = false;
@@ -240,8 +242,10 @@ function workouts() {
     ${state.draft ? button('Riprendi', 'resume', '', '') : button('Avvia ora', 'start', '', '') + button('Registra a posteriori', 'past')}</div></div>
     ${state.draft ? `<p>${esc(state.draft.name || 'Allenamento in corso')} · ${clock(elapsed(state.draft))}</p>` : ''}</section>
     ${workoutProgram()}
-    <section class="card"><div class="row"><h2>Schede</h2>${button('Nuova scheda', 'new-routine', '', '')}</div>
+    <section class="card"><div class="row"><h2>Schede</h2><div class="actions">
+    ${button('Importa scheda', 'open-file-import', 'workout-routine')}${button('Nuova scheda', 'new-routine', '', '')}</div></div>
     ${state.routines.length ? state.routines.map(item => workoutRow(item, 'routine')).join('') : empty('Crea una scheda da riutilizzare negli allenamenti.')}</section>
+    ${importPanel('workout-routine')}
     <section class="card"><div class="row"><h2>Storico</h2><label>Tipologia <select id="history-type">${options({ '': 'Tutte', ...choices(types) }, historyType)}</select></label></div>
     ${historyList(recent, 'workout', item => workoutRow(item, 'workout'), 'Nessuna sessione per questo filtro.')}</section>
   </div>`;
@@ -295,7 +299,7 @@ function workoutForm(item, isRoutine) {
             ${['load', 'reps'].includes(exercise.metric) ? setField('Rip.', 'reps', set, 1) : setField('Secondi', 'seconds', set, 'any')}
             ${exercise.metric === 'distance' ? setField('km', 'distance', set, 'any') : ''}
             ${isRoutine ? '' : setField('RPE', 'rpe', set, '0.5', 10)}
-            <label>Tipo <select name="kind">${options(choices(['Normale', 'Riscaldamento', 'Drop set', 'Cedimento']), set.kind ?? 'Normale')}</select></label>
+            <label>Tipo <select name="kind">${options(choices(SET_KINDS), set.kind ?? 'Normale')}</select></label>
             ${actionMenu('serie ' + (index + 1), button('Elimina serie', 'remove-set', '', 'danger'))}</div>`).join('')}</div>
           <div class="actions">${button('Aggiungi serie', 'add-set')}
             ${isRoutine ? '' : `<button type="button" class="secondary" data-action="exercise-rest" aria-label="Avvia recupero" title="Avvia recupero" ${exercise.rest > 0 ? '' : 'hidden'}>◷</button>`}
@@ -497,7 +501,7 @@ function weeklyPlan() {
   const rows = planRows(date);
   return `<section class="card">
     <div class="row"><div><h2>Piano settimanale</h2><small>Settimana dal ${dateLabel(bucket(nutritionDate, 'week'))}</small></div>
-    ${button('Aggiungi pasto previsto', 'new-plan-meal', '', '')}</div>
+    <div class="actions">${button('Importa piano', 'open-file-import', 'meal-plan')}${button('Aggiungi pasto previsto', 'new-plan-meal', '', '')}</div></div>
     <div class="weekday-picker" role="group" aria-label="Giorno del piano">${weekDaysInOrder.map(index =>
       `<button type="button" class="secondary" data-action="pick-plan-day" data-key="${index}" aria-pressed="${index === selected}">${weekdays[index]}</button>`).join('')}</div>
     <small>Modifiche valide da ${weekdays[selected].toLowerCase()} ${dateLabel(date)}.</small>
@@ -561,7 +565,7 @@ function nutrition() {
   const dayField = `<label>${nutritionTab === 'plan' ? 'Data di riferimento' : 'Giorno'} <input type="date" id="nutrition-date" value="${nutritionDate}"></label>`;
   const heading = intro('Alimentazione') + tabs;
   if (nutritionTab === 'plan') return `${heading}<div class="stack"><section class="card yellow">${dayField}</section>
-    ${weeklyPlan()}${planEditor ? planMealForm() : ''}</div>`;
+    ${weeklyPlan()}${importPanel('meal-plan')}${planEditor ? planMealForm() : ''}</div>`;
   return `${heading}<div class="stack">
     <section class="card yellow"><div class="row">${dayField}
     <strong>${entry && (entry.manual !== null || meals.some(hasMealCalories)) ? `${fmt.format(foodTotal(entry))} kcal ${entry.manual === null && meals.some(meal => !hasCompleteMealCalories(meal)) ? 'registrate già note' : 'registrate'}` : '— kcal registrate'}</strong></div>
@@ -695,6 +699,36 @@ function installCard() {
       ${installPrompt ? button('Installa FitLog', 'install-app', '', '') : `<p>${instructions}</p>`}`}</section>`;
 }
 
+function importHelp() {
+  return `<section class="card" id="import-help">
+    <h2>Importazione da file</h2>
+    <p>Allega il documento originale alla tua AI e incolla il prompt corrispondente. Se contiene dati personali che preferisci tenere privati, rimuovili prima di allegarlo.</p>
+    <p><strong>Prima di caricare il JSON, confrontalo con l’originale.</strong> Controlla giorni, pasti, porzioni e calorie oppure esercizi, serie, carichi, ripetizioni e recuperi. Verifica gli stessi dati nell’anteprima di FitLog prima di confermare.</p>
+    ${Object.entries(importFormats).map(([type, format]) => `<details class="entry prompt-details">
+      <summary>${format.label}</summary>
+      <div class="actions">${button('Copia prompt', 'copy-import-prompt', type, '')}
+      ${button('Scarica esempio JSON', 'download-import-example', type)}</div>
+      <label>Prompt per ${format.label.toLowerCase()}
+        <textarea id="prompt-${type}" rows="12" readonly>${esc(format.prompt)}</textarea>
+      </label></details>`).join('')}
+  </section>`;
+}
+
+async function copyImportPrompt(type, trigger) {
+  const prompt = importFormats[type].prompt;
+  const textarea = $(`#prompt-${type}`);
+  try {
+    await navigator.clipboard.writeText(prompt);
+    trigger.textContent = 'Copiato';
+    notify('Prompt copiato.');
+    setTimeout(() => { trigger.textContent = 'Copia prompt'; }, 2000);
+  } catch {
+    textarea?.focus();
+    textarea?.select();
+    notify('Testo selezionato. Usa il comando Copia del dispositivo.');
+  }
+}
+
 function refreshInstallCard() {
   const card = $('#install-card');
   if (card) card.outerHTML = installCard();
@@ -728,7 +762,7 @@ function info() {
     ['dati', 'Dati', 'Il diario è salvato in questo browser. Esporta un backup JSON per ripristinarlo o spostarlo su un altro dispositivo. Il ripristino sostituisce i dati presenti. Il CSV serve per consultare i dati in un foglio di calcolo. Dopo il primo caricamento l’app può funzionare offline.']
   ];
   return `${intro('Info', 'Come usare il diario FitLog.')}<div class="grid">${installCard()}${sections.map(([key, title, description]) =>
-    `<section class="card"><h2>${title}</h2><p>${description}</p>${link('Apri ' + title, key, 'secondary')}</section>`).join('')}</div>`;
+    `<section class="card"><h2>${title}</h2><p>${description}</p>${link('Apri ' + title, key, 'secondary')}</section>`).join('')}</div>${importHelp()}`;
 }
 
 function download(filename, contents, type) {
@@ -736,6 +770,105 @@ function download(filename, contents, type) {
   const anchor = Object.assign(document.createElement('a'), { href: url, download: filename });
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const normalizeName = name => name.trim().toLocaleLowerCase('it-IT');
+const importNumber = (value, unit) => value === null ? '' : `${fmt.format(value)} ${unit}`;
+
+function importDays(draft) {
+  return draft.data.filter(entry => entry.meals.length).map(entry => {
+    const index = DAYS.indexOf(entry.day);
+    const date = nextDate(draft.date, (index - weekday(draft.date) + 7) % 7);
+    const used = new Set(planRows(date).map(row => normalizeName(row.meal.name)));
+    const duplicates = [];
+    for (const meal of entry.meals) {
+      const name = normalizeName(meal.name);
+      if (used.has(name)) duplicates.push(meal.name);
+      used.add(name);
+    }
+    return { date, index, meals: entry.meals, duplicates: [...new Set(duplicates)] };
+  });
+}
+
+function previewMealPlan(draft) {
+  return importDays(draft).map(({ date, index, meals, duplicates }) => `<section class="entry">
+    <h3>${weekdays[index]} · da ${dateLabel(date)}</h3>
+    ${duplicates.length ? `<p class="import-warning">Pasti con nome già presente per questo giorno: ${esc(duplicates.join(', '))}. Verranno aggiunti come voci separate.</p>` : ''}
+    ${meals.map(meal => `<div class="import-preview-entry"><strong>${esc(meal.name)}</strong>
+      <small> · ${mealCalories({ ...meal, manual: meal.kcal })}</small>
+      ${meal.note ? `<p class="meal-note">${esc(meal.note)}</p>` : ''}
+      ${meal.items.length ? `<ul class="meal-items">${meal.items.map(item => {
+        const values = [importNumber(item.kcal, 'kcal'), importNumber(item.protein, 'g proteine'),
+          importNumber(item.carbs, 'g carboidrati'), importNumber(item.fat, 'g grassi')].filter(Boolean);
+        return `<li>${esc(item.name)}${values.length ? ` · ${values.join(' · ')}` : ''}</li>`;
+      }).join('')}</ul>` : ''}</div>`).join('')}</section>`).join('');
+}
+
+function previewRoutine(data) {
+  const duplicate = state.routines.some(item => normalizeName(item.name) === normalizeName(data.name));
+  const circuit = data.type === 'Circuito' ? [
+    importNumber(data.rounds, 'giri'), data.circuitEntry === 'per-round' ? 'Serie di un giro' : 'Serie dell’intero circuito'
+  ].filter(Boolean) : [];
+  return `<h3>${esc(data.name)}</h3><p>${[esc(data.type), ...circuit].join(' · ')}</p>
+    ${data.note ? `<p class="meal-note">${esc(data.note)}</p>` : ''}
+    ${duplicate ? '<p class="import-warning">Esiste già una scheda con questo nome. La nuova scheda verrà aggiunta come voce separata.</p>' : ''}
+    ${data.exercises.map(exercise => `<section class="entry"><h3>${esc(exercise.name)}</h3>
+      <p>${metrics[exercise.metric]}${exercise.restSeconds !== null ? ` · Recupero ${fmt.format(exercise.restSeconds)} s` : ''}
+      ${exercise.superset ? ` · Superserie ${esc(exercise.superset)}` : ''}</p>
+      ${exercise.sets.length ? `<ol class="meal-items">${exercise.sets.map(set => {
+        const values = [importNumber(set.loadKg, 'kg'), importNumber(set.reps, 'rip.'), importNumber(set.durationSeconds, 's'),
+          importNumber(set.distanceKm, 'km')].filter(Boolean);
+        return `<li>${set.kind} · ${values.length ? values.join(' · ') : 'Valori da inserire'}</li>`;
+      }).join('')}</ol>` : empty('Nessuna serie specificata.')}</section>`).join('')}`;
+}
+
+function importPanel(type) {
+  if (fileImport?.type !== type) return '';
+  const draft = fileImport;
+  const meals = type === 'meal-plan';
+  return `<section class="card" id="file-import">
+    <div class="row"><h2 tabindex="-1">${meals ? 'Importa piano alimentare' : 'Importa scheda di allenamento'}</h2>
+      ${button('Chiudi', 'close-file-import')}</div>
+    <form class="fields" id="read-import-file">
+      <label>File JSON <input type="file" name="document" accept=".json,application/json" required></label>
+      <button type="submit">Carica anteprima</button></form>
+    <p><a href="#info">Prompt per l’AI e file di esempio in Info</a></p>
+    ${draft.error ? `<p class="import-warning" role="alert">${esc(draft.error)}</p>` : ''}
+    ${draft.data ? `<section class="stack" id="import-preview"><div><h3 id="import-preview-heading" tabindex="-1">Anteprima importazione</h3>
+      <small>${esc(draft.filename)}</small></div>
+      <p>Confronta l’anteprima con il documento originale prima di confermare.</p>
+      <form class="stack" id="confirm-file-import">
+        ${meals ? required(field('Valido dal', 'import-date', draft.date, 'type="date"')) : ''}
+        <div class="stack" id="import-preview-data">${meals ? previewMealPlan(draft) : previewRoutine(draft.data)}</div>
+        <div class="actions"><button type="submit">Conferma importazione</button></div>
+      </form></section>` : ''}</section>`;
+}
+
+function saveImportedFile(draft, date) {
+  if (draft.type === 'meal-plan') {
+    const groups = importDays({ ...draft, date });
+    const slots = groups.flatMap(({ date, index, meals }) => {
+      const firstOrder = nextMealOrder(date);
+      return meals.map(({ name, note, kcal, items }, position) => {
+        const slot = { id: id(), weekday: index, versions: [] };
+        const meal = { id: id(), name, note, manual: kcal, items: items.map(item => ({ ...item, id: id() })) };
+        setPlannedVersion(slot, date, meal, firstOrder + position);
+        return slot;
+      });
+    });
+    state.mealPlan = state.mealPlan.concat(slots);
+    nutritionDate = groups.map(group => group.date).sort()[0];
+    planDay = weekday(nutritionDate);
+    fileImport = null;
+    return saveAndRender(`Piano importato. ${slots.length} ${slots.length === 1 ? 'pasto aggiunto' : 'pasti aggiunti'}.`);
+  }
+  const { name, type, note, rounds, circuitEntry, exercises } = draft.data;
+  state.routines.push({ ...baseWorkout(), name, type, note, rounds: rounds ?? 0, circuitEntry: circuitEntry ?? 'total',
+    exercises: exercises.map(exercise => ({ id: id(), name: exercise.name, metric: exercise.metric, group: exercise.superset,
+      rest: exercise.restSeconds ?? 0, sets: exercise.sets.map(set => ({ ...baseSet(), load: set.loadKg ?? '',
+        reps: set.reps ?? '', seconds: set.durationSeconds ?? '', distance: set.distanceKm ?? '', kind: set.kind })) })) });
+  fileImport = null;
+  saveAndRender('Scheda importata.');
 }
 
 function exportCsv() {
@@ -928,11 +1061,27 @@ view.addEventListener('click', event => {
   if (!trigger) return;
   const { action, key } = trigger.dataset;
   if (action === 'install-app') return installApp(trigger);
+  if (action === 'copy-import-prompt') return copyImportPrompt(key, trigger);
+  if (action === 'download-import-example') {
+    const format = importFormats[key];
+    return download(format.filename, JSON.stringify(format.example, null, 2) + '\n', 'application/json');
+  }
   if (!writable && !['export-json', 'export-csv'].includes(action)) return notify('Archiviazione locale non disponibile.');
   const saved = state.workouts.find(row => row.id === key);
   const template = state.routines.find(row => row.id === key);
   const item = activeWorkout();
   switch (action) {
+    case 'open-file-import':
+      fileImport = { type: key, date: key === 'meal-plan' ? nutritionDate : day(), data: null, error: '' };
+      planEditor = null;
+      render();
+      return $('#file-import input[type="file"]')?.focus();
+    case 'close-file-import': {
+      const type = fileImport?.type;
+      fileImport = null;
+      render();
+      return view.querySelector(`[data-action="open-file-import"][data-key="${type}"]`)?.focus();
+    }
     case 'start': {
       const draft = draftFrom();
       draft.started = Date.now();
@@ -1046,6 +1195,7 @@ view.addEventListener('click', event => {
       return saveAndRender();
     case 'nutrition-tab':
       nutritionTab = key;
+      fileImport = null;
       planEditor = null;
       mealEdit = foodEdit = '';
       return render();
@@ -1165,6 +1315,11 @@ view.addEventListener('input', ({ target }) => {
 });
 
 view.addEventListener('change', ({ target }) => {
+  if (target.name === 'import-date' && fileImport?.type === 'meal-plan' && fileImport.data && target.value) {
+    fileImport.date = target.value;
+    $('#import-preview-data').innerHTML = previewMealPlan(fileImport);
+    return;
+  }
   if (target.closest('#workout-form')) {
     if (target.matches('select')) readWorkoutInput(target);
     if (['type', 'metric', 'circuit-entry'].includes(target.name)) render();
@@ -1234,6 +1389,34 @@ view.addEventListener('submit', async event => {
     return;
   }
   if (!writable) return notify('Archiviazione locale non disponibile.');
+  if (form.id === 'read-import-file' && fileImport) {
+    const draft = fileImport;
+    if (draft.reading) return;
+    draft.reading = true;
+    draft.data = null;
+    draft.error = '';
+    $('#import-preview')?.remove();
+    $('#file-import [role="alert"]')?.remove();
+    form.setAttribute('aria-busy', 'true');
+    form.querySelector('button').disabled = true;
+    try {
+      const file = value('document');
+      draft.filename = file.name;
+      draft.data = parseImport(await file.text(), draft.type);
+    } catch (error) {
+      draft.error = error.message || 'Impossibile leggere il file.';
+    } finally {
+      draft.reading = false;
+      if (fileImport === draft) {
+        render();
+        ($('#import-preview-heading') ?? $('#file-import input[type="file"]'))?.focus();
+      }
+    }
+    return;
+  }
+  if (form.id === 'confirm-file-import' && fileImport?.data && !fileImport.reading) {
+    return saveImportedFile(fileImport, value('import-date'));
+  }
   if (form.id === 'plan-meal-form' && planEditor) {
     return submitPlanMeal(fields, 'save');
   }
@@ -1323,6 +1506,7 @@ view.addEventListener('submit', async event => {
       await writes.catch(() => {});
       await storage.write(backup);
       state = backup;
+      fileImport = null;
       routine = null;
       assignNewRoutine = false;
       planEditor = null;
@@ -1446,6 +1630,7 @@ standalone.addEventListener('change', refreshInstallCard);
 
 window.addEventListener('hashchange', () => {
   if (!ready) return;
+  fileImport = null;
   render();
   window.scrollTo(0, 0);
 });

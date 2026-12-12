@@ -100,6 +100,10 @@ textarea { resize: vertical; }
 .copy-day > form { margin-top: .65rem; }
 .copy-day fieldset { margin: 0; padding: .65rem; border: 1px solid var(--line); border-radius: .65rem; }
 .copy-day .weekday-picker { gap: .45rem .9rem; }
+.prompt-details > * + * { margin-top: .75rem; }
+.prompt-details textarea { font: .9rem/1.5 ui-monospace, monospace; }
+.import-preview-entry { padding-block: .35rem; overflow-wrap: anywhere; }
+.import-warning { padding: .5rem .65rem; border-radius: .6rem; background: var(--peach); overflow-wrap: anywhere; }
 .plan-meal > * + * { margin-top: .35rem; }
 .plan-meal > small { display: block; }
 .meal-note { white-space: pre-wrap; overflow-wrap: anywhere; }

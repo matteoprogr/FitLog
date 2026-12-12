@@ -115,6 +115,12 @@ let showWeightAverage = false;
 const historyPages = { workout: 0, weight: 0 };
 let historyType = '';
 let timer;
+let installPrompt;
+let installRequested = false;
+let installedHere = false;
+const standalone = window.matchMedia('(display-mode: standalone)');
+const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 const graphRange = filter => filter.mode === 'custom' ? filter.custom : calendarRange(filter.mode);
 
@@ -509,6 +515,40 @@ function dati() {
     <label>File di backup <input type="file" name="backup" accept=".json,application/json" required></label><button type="submit">Ripristina</button></form></div>`;
 }
 
+function installCard() {
+  const installed = standalone.matches || navigator.standalone || installedHere;
+  const instructions = appleMobile ?
+    'In Safari, tocca Condividi, poi Aggiungi alla schermata Home e attiva Apri come app web.' :
+    'Apri il menu del browser e cerca Installa app o Aggiungi alla schermata Home. In Safari su Mac, usa File → Aggiungi al Dock.';
+  return `<section class="card" id="install-card"><h2>Installa FitLog</h2>
+    ${installed ? '<p role="status">FitLog è installata su questo dispositivo.</p>' : `
+      <p>Aggiungi FitLog alle tue app per aprire il diario in una finestra dedicata.</p>
+      ${installPrompt ? button('Installa FitLog', 'install-app', '', '') : `<p>${instructions}</p>`}`}</section>`;
+}
+
+function refreshInstallCard() {
+  const card = $('#install-card');
+  if (card) card.outerHTML = installCard();
+}
+
+async function installApp(trigger) {
+  if (!installPrompt || installRequested) return;
+  const prompt = installPrompt;
+  installRequested = true;
+  trigger.disabled = true;
+  try {
+    await prompt.prompt();
+    const { outcome } = await prompt.userChoice;
+    if (outcome === 'accepted') installedHere = true;
+  } catch {
+    notify('Apri il menu del browser per installare FitLog.');
+  } finally {
+    if (installPrompt === prompt) installPrompt = null;
+    installRequested = false;
+    refreshInstallCard();
+  }
+}
+
 function info() {
   const sections = [
     ['oggi', 'Oggi', 'Consulta le ultime attività, l’ultima pesata e le calorie registrate oggi. Se hai una sessione in corso, puoi riprenderla da qui.'],
@@ -518,7 +558,7 @@ function info() {
     ['progressi', 'Progressi', 'Scegli le date da mostrare, poi la misura e il raggruppamento. Tocca un punto per leggerne i dati. Per i circuiti, 3 giri con 10 piegamenti e 15 squat per giro fanno 75 ripetizioni. Usa «Un giro da ripetere» se registri il contenuto di un solo giro.'],
     ['dati', 'Dati', 'Il diario è salvato in questo browser. Esporta un backup JSON per ripristinarlo o spostarlo su un altro dispositivo. Il ripristino sostituisce i dati presenti. Il CSV serve per consultare i dati in un foglio di calcolo. Dopo il primo caricamento l’app può funzionare offline.']
   ];
-  return `${intro('Info', 'Come usare il diario FitLog.')}<div class="grid">${sections.map(([key, title, description]) =>
+  return `${intro('Info', 'Come usare il diario FitLog.')}<div class="grid">${installCard()}${sections.map(([key, title, description]) =>
     `<section class="card"><h2>${title}</h2><p>${description}</p>${link('Apri ' + title, key, 'secondary')}</section>`).join('')}</div>`;
 }
 
@@ -599,6 +639,7 @@ view.addEventListener('click', event => {
   const trigger = event.target.closest('button[data-action]');
   if (!trigger) return;
   const { action, key } = trigger.dataset;
+  if (action === 'install-app') return installApp(trigger);
   if (!writable && !['export-json', 'export-csv'].includes(action)) return notify('Archiviazione locale non disponibile.');
   const saved = state.workouts.find(row => row.id === key);
   const template = state.routines.find(row => row.id === key);
@@ -1001,6 +1042,20 @@ document.addEventListener('keydown', event => {
   menu.open = false;
   menu.querySelector('summary').focus();
 });
+
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  installPrompt = event;
+  refreshInstallCard();
+});
+
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  installedHere = true;
+  refreshInstallCard();
+});
+
+standalone.addEventListener('change', refreshInstallCard);
 
 window.addEventListener('hashchange', () => {
   if (!ready) return;

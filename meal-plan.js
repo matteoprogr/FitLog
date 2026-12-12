@@ -1,0 +1,50 @@
+export function weekday(date) {
+  return new Date(date + 'T12:00:00').getDay();
+}
+
+export function plannedVersion(slot, date) {
+  return slot?.versions.reduce((current, version) =>
+    version.date <= date && (!current || current.date < version.date) ? version : current, null);
+}
+
+export function setPlannedVersion(slot, date, meal, order) {
+  const existing = slot.versions.find(version => version.date === date);
+  const next = { date, meal, order };
+  if (existing) Object.assign(existing, next);
+  else slot.versions.push(next);
+}
+
+export function setRecurringMeal(slot, date, meal, order) {
+  setPlannedVersion(slot, date, meal, order);
+  for (const version of slot.versions) {
+    if (version.date > date && version.meal !== null) version.meal = meal;
+  }
+}
+
+export function mealsForDate(plan, date, diary) {
+  return plan.filter(slot => slot.weekday === weekday(date)).flatMap(slot => {
+    const version = plannedVersion(slot, date);
+    const override = diary?.planOverrides?.find(item => item.id === slot.id);
+    const logged = diary?.meals.find(meal => meal.planSlot === slot.id);
+    const meal = override?.meal ?? version?.meal ?? logged;
+    return meal ? [{ slot, meal, logged, skipped: !logged && Boolean(override?.skipped),
+      order: version?.order ?? 0 }] : [];
+  }).sort((a, b) => a.order - b.order);
+}
+
+export function setDailyOverride(diary, key, meal) {
+  Object.assign(dailyOverride(diary, key), { meal, skipped: false });
+}
+
+export function setDailySkip(diary, key, skipped) {
+  dailyOverride(diary, key).skipped = skipped;
+}
+
+function dailyOverride(diary, key) {
+  diary.planOverrides ??= [];
+  const existing = diary.planOverrides.find(item => item.id === key);
+  if (existing) return existing;
+  const item = { id: key, meal: null, skipped: false };
+  diary.planOverrides.push(item);
+  return item;
+}

@@ -1,0 +1,1032 @@
+import { initialState, openStorage, validateBackup } from './storage.js';
+import { clock, elapsed, setupTimer } from './timer.js';
+
+const $ = selector => document.querySelector(selector);
+const view = $('#view');
+const fmt = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 2 });
+const pretty = new Intl.DateTimeFormat('it-IT', { dateStyle: 'medium' });
+const id = () => crypto.randomUUID();
+const day = (date = new Date()) => [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+  .map((part, index) => String(part).padStart(index ? 2 : 4, '0')).join('-');
+const parseDay = value => new Date(`${value}T12:00:00`);
+const dateLabel = value => pretty.format(parseDay(value));
+const nextDate = (date, offset) => {
+  const value = parseDay(date);
+  value.setDate(value.getDate() + offset);
+  return day(value);
+};
+const dateRangeLabel = (start, end) => start === end ? dateLabel(start) : `${dateLabel(start)} – ${dateLabel(end)}`;
+const inRange = (date, range) => date >= range.start && date <= range.end;
+const periodChoices = { week: 'Settimana', month: 'Mese', year: 'Anno', custom: 'Personalizzato' };
+const calendarRange = (mode, today = day()) => {
+  const date = parseDay(today);
+  if (mode === 'week') {
+    const start = nextDate(today, -(date.getDay() + 6) % 7);
+    return { start, end: nextDate(start, 6), days: 7 };
+  }
+  if (mode === 'month') {
+    const last = new Date(date.getFullYear(), date.getMonth() + 1, 0);
+    return { start: `${today.slice(0, 7)}-01`, end: day(last), days: 30 };
+  }
+  return { start: `${today.slice(0, 4)}-01-01`, end: `${today.slice(0, 4)}-12-31`, days: 365 };
+};
+const customRange = () => ({ start: nextDate(day(), -6), end: day(), days: 7 });
+
+function averageWeight(points, range) {
+  const average = [];
+  let first = 0;
+  let total = 0;
+  for (const [index, point] of points.entries()) {
+    if (point.date > range.end) break;
+    total += point.value;
+    const start = nextDate(point.date, 1 - range.days);
+    while (points[first].date < start) total -= points[first++].value;
+    const count = index - first + 1;
+    if (point.date >= range.start && count >= 2) average.push({ date: point.date, value: total / count });
+  }
+  return average;
+}
+const esc = value => String(value ?? '').replace(/[&<>"']/g, char =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+const clean = value => value.trim();
+const number = value => value === '' || value === null ? null : Number(value);
+const byNewest = (a, b) => b.date.localeCompare(a.date);
+const types = ['Sala pesi', 'Circuito', 'Cardio', 'Altro'];
+const metrics = { load: 'Carico e ripetizioni', reps: 'Ripetizioni', time: 'Tempo', distance: 'Distanza' };
+const options = (values, selected) => Object.entries(values).map(([key, label]) =>
+  `<option value="${esc(key)}"${key === selected ? ' selected' : ''}>${esc(label)}</option>`).join('');
+const choices = values => Object.fromEntries(values.map(value => [value, value]));
+const button = (label, action, key = '', style = 'secondary') =>
+  `<button type="button" class="${style}" data-action="${action}" data-key="${esc(key)}">${label}</button>`;
+const actionMenu = (label, ...actions) =>
+  `<details class="action-menu"><summary aria-label="${esc('Azioni ' + label)}"><span aria-hidden="true">···</span></summary>
+    <div class="menu-actions">${actions.join('')}</div></details>`;
+const link = (label, page, style = '') => `<a class="button ${style}" href="#${page}">${label}</a>`;
+const intro = (title, description = '') =>
+  `<header class="intro"><h1>${title}</h1>${description ? `<p>${description}</p>` : ''}</header>`;
+const empty = text => `<p class="muted">${text}</p>`;
+const field = (label, name, value = '', attributes = '') =>
+  `<label>${label}<input name="${name}" value="${esc(value)}" ${attributes}></label>`;
+const numeric = (label, name, value, min = 0, step = 'any', max = '') =>
+  field(label, name, value, `type="number" min="${min}" step="${step}" ${max === '' ? '' : `max="${max}"`}`);
+const required = html => html.replace('<input ', '<input required ');
+const baseSet = () => ({ id: id(), load: '', reps: '', seconds: '', distance: '', rpe: '', kind: 'Normale' });
+const baseWorkout = () => ({
+  id: id(), date: day(), name: '', type: types[0], note: '', rounds: 0,
+  elapsed: 0, started: null, exercises: [], circuitEntry: 'total'
+});
+const baseMeal = (name = '') => ({ id: id(), name, manual: null, items: [] });
+const measureFields = { load: ['reps'], reps: ['reps'], time: ['seconds'], distance: ['distance', 'seconds'] };
+const completed = exercise => exercise.sets.filter(set => measureFields[exercise.metric].some(key => set[key] !== ''));
+const roundMultiplier = workout => workout.type === 'Circuito' && workout.circuitEntry === 'per-round' ? workout.rounds : 1;
+const sumSets = (workout, measure) => roundMultiplier(workout) * workout.exercises.reduce((total, exercise) =>
+  total + completed(exercise).reduce((sum, set) => sum + measure(set, exercise.metric), 0), 0);
+const volume = workout => sumSets(workout, (set, metric) => metric === 'load' ? Number(set.load) * Number(set.reps) : 0);
+const bodyReps = workout => sumSets(workout, (set, metric) =>
+  metric === 'reps' || (metric === 'load' && Number(set.load) === 0) ? Number(set.reps) : 0);
+const exerciseTime = workout => sumSets(workout, (set, metric) =>
+  ['time', 'distance'].includes(metric) ? Number(set.seconds) : 0);
+const distance = workout => sumSets(workout, (set, metric) => metric === 'distance' ? Number(set.distance) : 0);
+const duration = workout => clock(workout.elapsed);
+const mealTotal = meal => meal.manual ?? meal.items.reduce((sum, item) => sum + item.kcal, 0);
+const foodTotal = entry => entry.manual ?? entry.meals.reduce((sum, meal) => sum + mealTotal(meal), 0);
+const totalLabel = (manual, detailed) => manual === null ? '' :
+  manual >= detailed ? `${fmt.format(manual - detailed)} kcal ancora da dettagliare` :
+    `Il dettaglio supera il totale dichiarato di ${fmt.format(detailed - manual)} kcal`;
+
+let storage;
+let state = initialState();
+let ready = false;
+let notification;
+let writes = Promise.resolve();
+let writable = true;
+let routine;
+let workoutEditor = '';
+let weightEdit = '';
+let nutritionDate = day();
+let mealEdit = '';
+let foodEdit = '';
+let progress = { type: '', period: 'week', metric: 'duration', exercise: '' };
+const graphFilters = {
+  weight: { mode: 'week', custom: customRange() },
+  training: { mode: 'week', custom: customRange() }
+};
+let showWeightAverage = false;
+const historyPages = { workout: 0, weight: 0 };
+let historyType = '';
+let timer;
+
+const graphRange = filter => filter.mode === 'custom' ? filter.custom : calendarRange(filter.mode);
+
+function periodControls(key) {
+  const filter = graphFilters[key];
+  const { start, end } = graphRange(filter);
+  return `<div class="stack period-controls">
+    <label>Periodo <select data-graph-period="${key}">${options(periodChoices, filter.mode)}</select></label>
+    ${filter.mode === 'custom' ? `<form class="fields" data-graph-range="${key}">
+      ${required(field('Data iniziale', 'start', start, 'type="date"'))}
+      ${required(field('Data finale', 'end', end, 'type="date"'))}
+      <button type="submit">Applica</button></form>` : ''}
+    <small>Periodo mostrato · ${dateRangeLabel(start, end)}</small>
+  </div>`;
+}
+
+function historyList(rows, key, markup, emptyMessage) {
+  const size = 10;
+  const count = Math.ceil(rows.length / size);
+  const index = Math.max(0, Math.min(historyPages[key], count - 1));
+  historyPages[key] = index;
+  if (!count) return empty(emptyMessage);
+  const pageButton = (direction, label, icon, disabled) =>
+    `<button type="button" class="secondary" data-history="${key}" data-step="${direction}"
+      aria-label="${label}" ${disabled ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon}"/></svg></button>`;
+  return rows.slice(index * size, (index + 1) * size).map(markup).join('') + (count > 1 ?
+    `<div class="pagination" role="group" aria-label="Pagine dello storico">
+      ${pageButton(-1, 'Pagina precedente', 'm15 6-6 6 6 6', index === 0)}
+      <span role="status">Pagina ${index + 1} di ${count}</span>
+      ${pageButton(1, 'Pagina successiva', 'm9 6 6 6-6 6', index === count - 1)}</div>` : '');
+}
+
+function notify(message) {
+  $('#status').textContent = message;
+  clearTimeout(notification);
+  notification = setTimeout(() => { $('#status').textContent = ''; }, 4500);
+}
+
+function persist() {
+  const snapshot = structuredClone(state);
+  writes = writes.catch(() => {}).then(() => storage.write(snapshot));
+  writes.catch(() => notify('Salvataggio locale fallito. Esporta un backup dalla sezione Dati.'));
+  return writes;
+}
+
+function page() {
+  const name = location.hash.slice(1);
+  return ['oggi', 'allenamenti', 'peso', 'alimentazione', 'progressi', 'dati', 'info'].includes(name) ? name : 'oggi';
+}
+
+function render() {
+  const active = page();
+  document.querySelectorAll('nav a').forEach(anchor => {
+    if (anchor.dataset.page === active) anchor.setAttribute('aria-current', 'page');
+    else anchor.removeAttribute('aria-current');
+  });
+  const pages = { oggi: home, allenamenti: workouts, peso: weights, alimentazione: nutrition, progressi: charts, dati, info };
+  view.innerHTML = pages[active]();
+  updateWorkoutClock();
+}
+
+function home() {
+  const weight = [...state.weights].sort(byNewest)[0];
+  const food = state.foods.find(entry => entry.date === day());
+  const recent = [...state.workouts].sort(byNewest);
+  return `<section class="hero"><h1>Il tuo diario</h1><p>Allenamento, peso e alimentazione in un unico posto.</p>
+    <div class="actions">${state.draft ? button('Riprendi allenamento', 'resume', '', '') : ''}
+    ${link('Vedi i progressi', 'progressi', 'secondary')}</div></section>
+    <div class="grid">
+      <a class="card stat peach" href="#allenamenti"><span>Allenamenti salvati</span><strong>${recent.length}</strong><small>Apri lo storico ↗</small></a>
+      <a class="card stat lilac" href="#peso"><span>Ultima pesata</span><strong>${weight ? `${fmt.format(weight.kg)} kg` : '—'}</strong><small>${weight ? dateLabel(weight.date) : 'Aggiungi una pesata'} ↗</small></a>
+      <a class="card stat yellow" href="#alimentazione"><span>Alimentazione di oggi</span><strong>${food ? `${fmt.format(foodTotal(food))} kcal` : '—'}</strong><small>Apri il diario ↗</small></a>
+    </div><section class="card"><h2>Ultimi allenamenti</h2>${recent.length ?
+      recent.slice(0, 3).map(item => `<div class="entry row"><strong>${esc(item.name)}</strong><small>${dateLabel(item.date)} · ${esc(item.type)} · ${duration(item)}</small></div>`).join('') :
+      empty('Qui compariranno i tuoi allenamenti salvati.')}</section>`;
+}
+
+function workoutRow(item, kind) {
+  const isRoutine = kind === 'routine';
+  return `<div class="entry row with-menu"><div><strong>${esc(item.name)}</strong><br><small>${isRoutine ? '' : `${dateLabel(item.date)} · ${duration(item)} · `}${esc(item.type)} · ${item.exercises.length} esercizi</small></div>
+    <div class="actions">${isRoutine ? button('Avvia', 'start-routine', item.id, '') : ''}
+    ${actionMenu(item.name, button('Modifica', `edit-${kind}`, item.id),
+      ...(isRoutine ? [] : [button('Duplica', 'duplicate', item.id), button('Crea scheda', 'make-routine', item.id)]),
+      button('Elimina', `delete-${kind}`, item.id, 'danger'))}</div></div>`;
+}
+
+function workouts() {
+  if (workoutEditor === 'routine' && routine) return workoutForm(routine, true);
+  if (workoutEditor === 'draft' && state.draft) return workoutForm(state.draft, false);
+  const recent = [...state.workouts].sort(byNewest).filter(item => !historyType || item.type === historyType);
+  return `${intro('Allenamenti')}<div class="stack">
+    <section class="card"><div class="row"><h2>Sessione</h2><div class="actions">
+    ${state.draft ? button('Riprendi', 'resume', '', '') : button('Avvia ora', 'start', '', '') + button('Registra a posteriori', 'past')}</div></div>
+    ${state.draft ? `<p>${esc(state.draft.name || 'Allenamento in corso')} · ${clock(elapsed(state.draft))}</p>` : ''}</section>
+    <section class="card"><div class="row"><h2>Schede</h2>${button('Nuova scheda', 'new-routine', '', '')}</div>
+    ${state.routines.length ? state.routines.map(item => workoutRow(item, 'routine')).join('') : empty('Crea una scheda da riutilizzare negli allenamenti.')}</section>
+    <section class="card"><div class="row"><h2>Storico</h2><label>Tipologia <select id="history-type">${options({ '': 'Tutte', ...choices(types) }, historyType)}</select></label></div>
+    ${historyList(recent, 'workout', item => workoutRow(item, 'workout'), 'Nessuna sessione per questo filtro.')}</section>
+  </div>`;
+}
+
+function lastExercise(name, exclude) {
+  for (const workout of [...state.workouts].sort(byNewest)) {
+    if (workout.id === exclude) continue;
+    const exercise = workout.exercises.find(item => clean(item.name).toLowerCase() === clean(name).toLowerCase() && completed(item).length);
+    if (exercise) return exercise;
+  }
+  return null;
+}
+
+function setSummary(set, metric) {
+  if (metric === 'load') return `${set.load === '' ? '—' : fmt.format(set.load)} kg × ${set.reps === '' ? '—' : set.reps}`;
+  if (metric === 'reps') return `${set.reps === '' ? '—' : set.reps} rip.`;
+  return [set.seconds === '' ? '' : clock(set.seconds), set.distance === '' ? '' : `${fmt.format(set.distance)} km`].filter(Boolean).join(' · ');
+}
+
+function workoutForm(item, isRoutine) {
+  const setField = (label, key, set, step, max) => numeric(label, key, set[key], 0, step, max);
+  return `${intro(isRoutine ? 'Scheda di allenamento' : state.workouts.some(row => row.id === item.id) ? 'Dettagli sessione' : 'Sessione di allenamento')}
+    <form id="workout-form" class="stack">
+      <section class="card"><div class="fields">
+        ${required(field('Nome', 'name', item.name, 'maxlength="100" placeholder="Es. Full body"'))}
+        <label>Tipologia <select name="type">${options(choices(types), item.type)}</select></label>
+        ${isRoutine ? '' : required(field('Data', 'date', item.date, 'type="date"'))}
+      </div>
+      <div class="fields">${item.type === 'Circuito' ? `${numeric('Giri', 'rounds', item.rounds || '', item.circuitEntry === 'per-round' ? 1 : 0, 1)}
+        <label>Le serie registrate coprono <select name="circuit-entry">${options({
+          total: 'Tutto il circuito', 'per-round': 'Un giro da ripetere'
+        }, item.circuitEntry ?? 'total')}</select></label>` : ''}
+      ${isRoutine ? '' : numeric('Tempo accumulato (min, modificabile)', 'minutes', Math.round(item.elapsed / .6) / 100, 0, 'any')}</div>
+      ${item.type === 'Circuito' && item.circuitEntry === 'per-round' ? '<small>Le misure delle serie saranno moltiplicate per il numero di giri.</small>' : ''}
+      ${isRoutine ? '' : `<div class="actions"><strong id="workout-clock">${clock(elapsed(item))}</strong>
+        ${button(item.started === null ? 'Avvia cronometro' : 'Pausa cronometro', 'workout-clock')}</div>`}
+      <label>Note <textarea name="note" rows="2">${esc(item.note)}</textarea></label></section>
+      ${item.exercises.map(exercise => {
+        const previous = isRoutine ? null : lastExercise(exercise.name, item.id);
+        return `<section class="card with-menu" data-exercise="${esc(exercise.id)}">
+          <div class="fields">${required(field('Esercizio', 'exercise-name', exercise.name, 'maxlength="100" placeholder="Es. Squat"'))}
+            <label>Misura <select name="metric">${options(metrics, exercise.metric)}</select></label>
+            ${field('Superserie', 'group', exercise.group, 'placeholder="Es. A" maxlength="24"')}
+            ${numeric('Recupero (s)', 'rest', exercise.rest, 0, 1, 86400)}
+          </div>
+          <small data-previous ${previous ? '' : 'hidden'}>${previous ? `Ultima sessione · ${completed(previous).map(set => setSummary(set, previous.metric)).join(' / ')}` : ''}</small>
+          <div>${exercise.sets.map((set, index) => `<div class="set with-menu" data-set="${esc(set.id)}">
+            <small>Serie ${index + 1}</small>
+            ${exercise.metric === 'load' ? setField('kg', 'load', set, 'any') : ''}
+            ${['load', 'reps'].includes(exercise.metric) ? setField('Rip.', 'reps', set, 1) : setField('Secondi', 'seconds', set, 'any')}
+            ${exercise.metric === 'distance' ? setField('km', 'distance', set, 'any') : ''}
+            ${isRoutine ? '' : setField('RPE', 'rpe', set, '0.5', 10)}
+            <label>Tipo <select name="kind">${options(choices(['Normale', 'Riscaldamento', 'Drop set', 'Cedimento']), set.kind ?? 'Normale')}</select></label>
+            ${actionMenu('serie ' + (index + 1), button('Elimina serie', 'remove-set', '', 'danger'))}</div>`).join('')}</div>
+          <div class="actions">${button('Aggiungi serie', 'add-set')}
+            ${isRoutine ? '' : `<button type="button" class="secondary" data-action="exercise-rest" aria-label="Avvia recupero" title="Avvia recupero" ${exercise.rest > 0 ? '' : 'hidden'}>◷</button>`}
+            ${actionMenu(exercise.name || 'esercizio', button('Rimuovi esercizio', 'remove-exercise', '', 'danger'))}</div>
+        </section>`;
+      }).join('')}
+      <section class="card actions">${button('Aggiungi esercizio', 'add-exercise')}
+        <button type="submit">${isRoutine ? 'Salva scheda' : 'Salva allenamento'}</button>
+        ${button(isRoutine ? 'Annulla' : 'Torna alle schede', 'leave-workout')}
+        ${isRoutine ? '' : button('Scarta bozza', 'discard', '', 'danger')}</section>
+    </form>`;
+}
+
+function updateWorkoutClock() {
+  const output = $('#workout-clock');
+  if (output && state.draft) output.textContent = clock(elapsed(state.draft));
+}
+
+const activeWorkout = () => workoutEditor === 'routine' ? routine : state.draft;
+function draftFrom(source) {
+  const copy = source ? structuredClone(source) : baseWorkout();
+  copy.id = id();
+  copy.date = day();
+  copy.elapsed = 0;
+  copy.started = null;
+  return copy;
+}
+
+function openDraft(item) {
+  if (state.draft) return notify('Salva o scarta la sessione in corso prima di aprirne un’altra.');
+  state.draft = item;
+  workoutEditor = 'draft';
+  persist();
+  if (page() === 'allenamenti') render();
+  else location.hash = 'allenamenti';
+}
+
+function chart(series, unit, range, bySession = false) {
+  const values = series.flatMap(line => line.points).sort((a, b) => a.date.localeCompare(b.date));
+  if (!values.length) return empty('Nessun dato per questa vista.');
+  const firstDate = bySession ? values[0].date : range.start;
+  const lastDate = bySession ? values.at(-1).date : range.end;
+  const start = parseDay(firstDate).getTime();
+  const end = parseDay(lastDate).getTime();
+  const max = values.reduce((highest, point) => Math.max(highest, point.value), -Infinity);
+  const min = values.reduce((lowest, point) => Math.min(lowest, point.value), Infinity);
+  const low = unit === 'kg' ? min - Math.max((max - min) * .1, .2) : 0;
+  const high = max + Math.max((max - low) * .12, unit === 'kg' ? .2 : 1);
+  const x = (date, index) => {
+    if (bySession) return values.length === 1 ? 330 : 56 + 547 * index / (values.length - 1);
+    return start === end ? 330 : 56 + 547 * (parseDay(date).getTime() - start) / (end - start);
+  };
+  const pointLabel = point => dateRangeLabel(point.date, point.end ?? point.date) + (point.name ? ' · ' + point.name : '');
+  const pointDetail = (line, point) => `${pointLabel(point)} · ${line.name} · ${fmt.format(point.value)} ${unit}` +
+    (point.sessions ? ` · ${point.sessions} ${point.sessions === 1 ? 'sessione' : 'sessioni'}` : '');
+  const y = value => 188 - 163 * (value - low) / (high - low);
+  const colors = ['#245c4e', '#90509a', '#a34a24'];
+  return `<div class="chart-frame">
+    <svg class="chart" viewBox="0 0 640 225" role="group" aria-label="Grafico in ${esc(unit)}">
+    ${[0, 1, 2, 3].map(index => {
+      const value = low + (high - low) * index / 3;
+      return `<line x1="56" x2="603" y1="${y(value)}" y2="${y(value)}" stroke="#dce5da"/>
+        <text x="50" y="${y(value) + 4}" fill="#526660" text-anchor="end" font-size="12">${fmt.format(value)}</text>`;
+    }).join('')}
+    ${series.map((line, index) => {
+      const color = colors[index % colors.length];
+      return `<polyline points="${line.points.map((point, position) => `${x(point.date, position)},${y(point.value)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="3"/>
+        ${line.points.map((point, position) => {
+          const label = esc(pointDetail(line, point));
+          return `<g class="chart-point" transform="translate(${x(point.date, position)} ${y(point.value)})" role="button"
+            tabindex="0" aria-expanded="false" aria-label="${label}" data-point="${label}">
+            <circle class="point-hit" r="15" fill="transparent"/>
+            <circle class="point-dot" r="4" fill="${color}"><title>${label}</title></circle></g>`;
+        }).join('')}`;
+    }).join('')}
+    <text x="56" y="214" fill="#526660" font-size="13">${dateLabel(firstDate)}</text>
+    ${firstDate !== lastDate ? `<text x="603" y="214" text-anchor="end" fill="#526660" font-size="13">${dateLabel(lastDate)}</text>` : ''}
+    </svg><div class="point-label" role="status" hidden></div></div>
+    <ul class="chart-values">${series.map((line, index) => `<li><span style="color:${colors[index % colors.length]}" aria-hidden="true">●</span> ${esc(line.name)} (${esc(unit)})</li>`).join('')}</ul>
+    <details><summary>Dati del grafico</summary>${series.map(line => `<div class="entry"><h3>${esc(line.name)}</h3>
+      <ul class="chart-values">${line.points.map(point => `<li>${esc(pointDetail(line, point))}</li>`).join('')}</ul></div>`).join('')}</details>`;
+}
+
+function weights() {
+  const sorted = [...state.weights].sort((a, b) => a.date.localeCompare(b.date));
+  const edited = sorted.find(row => row.id === weightEdit);
+  const points = sorted.map(row => ({ date: row.date, value: row.kg }));
+  const range = graphRange(graphFilters.weight);
+  const series = [{ name: 'Pesate', points: points.filter(point => inRange(point.date, range)) }];
+  const average = showWeightAverage ? averageWeight(points, range) : [];
+  const averageName = `Media mobile a ${range.days} ${range.days === 1 ? 'giorno' : 'giorni'}`;
+  if (average.length) series.push({ name: averageName, points: average });
+  return `${intro('Peso corporeo')}<div class="stack">
+    <form class="card" id="weight-form"><h2>${edited ? 'Modifica pesata' : 'Aggiungi pesata'}</h2><div class="fields">
+    ${required(field('Data', 'date', edited?.date ?? day(), 'type="date"'))}${required(numeric('Peso (kg)', 'kg', edited?.kg, .1, 'any'))}
+    <button type="submit">Salva pesata</button>${edited ? button('Annulla', 'cancel-weight') : ''}</div></form>
+    <section class="card"><h2>Andamento</h2>${periodControls('weight')}
+      <label class="inline"><input type="checkbox" id="show-average" ${showWeightAverage ? 'checked' : ''}> ${averageName}</label>
+      ${showWeightAverage && !average.length ? empty('Servono almeno due pesate nella finestra di calcolo.') : ''}
+      <div id="weight-chart">${chart(series, 'kg', range)}</div></section>
+    <section class="card"><h2>Storico pesate</h2>${historyList(sorted.reverse(), 'weight', row =>
+      `<div class="entry row with-menu"><span><strong>${fmt.format(row.kg)} kg</strong> · ${dateLabel(row.date)}</span>
+      ${actionMenu('pesata', button('Modifica', 'edit-weight', row.id), button('Elimina', 'delete-weight', row.id, 'danger'))}</div>`, 'Nessuna pesata ancora.')}</section></div>`;
+}
+
+const nutritionEntry = () => state.foods.find(entry => entry.date === nutritionDate);
+function ensureNutrition() {
+  const existing = nutritionEntry();
+  if (existing) return existing;
+  const entry = { id: id(), date: nutritionDate, manual: null, meals: [] };
+  state.foods.push(entry);
+  return entry;
+}
+
+function nutrition() {
+  const entry = nutritionEntry();
+  const meal = entry?.meals.find(item => item.id === mealEdit);
+  const meals = entry?.meals ?? [];
+  const detailed = meals.reduce((sum, item) => sum + mealTotal(item), 0);
+  const macros = meals.flatMap(item => item.items);
+  const macroTotals = [['protein', 'Proteine'], ['carbs', 'Carboidrati'], ['fat', 'Grassi']]
+    .filter(([key]) => macros.some(item => item[key] !== null))
+    .map(([key, label]) => `${label} ${fmt.format(macros.reduce((sum, item) => sum + (item[key] ?? 0), 0))} g`).join(' · ');
+  return `${intro('Alimentazione')}<div class="stack">
+    <section class="card yellow"><div class="row"><label>Giorno <input type="date" id="nutrition-date" value="${nutritionDate}"></label>
+    <strong>${entry && (entry.manual !== null || meals.length) ? `${fmt.format(foodTotal(entry))} kcal` : '— kcal'}</strong></div>
+    <form id="nutrition-total" class="fields">${numeric('Totale dichiarato (kcal)', 'kcal', entry?.manual)}
+    <button type="submit">Salva totale</button>${entry?.manual != null ? button('Usa somma dei pasti', 'clear-total') : ''}</form>
+    ${entry?.manual != null ? `<small>${fmt.format(detailed)} kcal attribuite ai pasti · ${totalLabel(entry.manual, detailed)}</small>` : ''}
+    ${macroTotals ? `<p><small>Macronutrienti degli alimenti registrati · ${macroTotals}</small></p>` : ''}</section>
+    <section class="card"><div class="row"><h2>Pasti</h2>${button('Aggiungi pasto', 'new-meal', '', '')}</div>
+    ${meals.length ? meals.map(item => `<div class="entry row with-menu"><div><strong>${esc(item.name || 'Nuovo pasto')}</strong><br><small>${fmt.format(mealTotal(item))} kcal · ${item.items.length} alimenti</small></div>
+    <div class="actions">${actionMenu(item.name || 'pasto', button('Apri e modifica', 'edit-meal', item.id), button('Elimina', 'delete-meal', item.id, 'danger'))}</div></div>`).join('') :
+    empty('Puoi registrare un pasto come stima o aggiungere i singoli alimenti.')}</section>
+    ${meal ? mealForm(meal) : ''}
+    <div class="grid"><section class="card"><h2>Preferiti e ricette</h2>
+    ${state.favorites.length ? state.favorites.map(item => `<div class="entry stack with-menu"><span>${esc(item.name)} <small>· ${fmt.format(mealTotal(item))} kcal per porzione</small></span>
+      <form class="fields favorite-form"><input type="hidden" name="favorite" value="${esc(item.id)}">
+      ${required(numeric('Porzioni', 'portions', 1, .01, 'any', 1000))}
+      <button type="submit">Aggiungi</button>${actionMenu(item.name, button('Elimina', 'delete-favorite', item.id, 'danger'))}</form></div>`).join('') : empty('Apri un pasto per salvarlo e riutilizzarlo.')}</section>
+    <section class="card"><h2>Copia un pasto passato</h2><form id="copy-meal" class="stack">
+    <label>Pasto <select name="source" required><option value="">Scegli un pasto</option>${[...state.foods].sort(byNewest).filter(row => row.date !== nutritionDate)
+      .flatMap(row => row.meals.map(item => `<option value="${esc(item.id)}">${dateLabel(row.date)} · ${esc(item.name || 'Pasto')}</option>`)).join('')}</select></label>
+    <button type="submit">Copia nel giorno selezionato</button></form></section></div></div>`;
+}
+
+function mealForm(meal) {
+  const edited = meal.items.find(item => item.id === foodEdit);
+  const sum = meal.items.reduce((total, item) => total + item.kcal, 0);
+  return `<section class="card" id="meal-editor"><div class="row"><h2>${esc(meal.name || 'Nuovo pasto')}</h2>${button('Chiudi', 'close-meal')}</div>
+    <form id="meal-form" class="fields">${required(field('Nome del pasto', 'name', meal.name, 'placeholder="Es. Colazione"'))}
+    ${numeric('Stima del pasto (kcal)', 'kcal', meal.manual)}<button type="submit">Salva pasto</button></form>
+    ${meal.manual !== null ? `<small>${fmt.format(sum)} kcal dagli alimenti · ${totalLabel(meal.manual, sum)}</small>
+    ${button('Usa somma degli alimenti', 'clear-meal-total')}` : ''}
+    ${meal.items.map(item => `<div class="entry row with-menu"><span>${esc(item.name)} · ${fmt.format(item.kcal)} kcal</span><div class="actions">
+      ${actionMenu(item.name, button('Modifica', 'edit-food', item.id), button('Elimina', 'delete-food', item.id, 'danger'))}</div></div>`).join('')}
+    <form id="food-form" class="stack"><h3>${edited ? 'Modifica alimento' : 'Aggiungi alimento'}</h3>
+      <div class="fields">${required(field('Alimento e porzione', 'name', edited?.name, 'placeholder="Es. Yogurt 150 g"'))}
+      ${required(numeric('Energia (kcal)', 'kcal', edited?.kcal))}${numeric('Proteine (g)', 'protein', edited?.protein)}
+      ${numeric('Carboidrati (g)', 'carbs', edited?.carbs)}${numeric('Grassi (g)', 'fat', edited?.fat)}</div>
+      <div class="actions"><button type="submit">Salva alimento</button>${edited ? button('Annulla', 'cancel-food') : ''}</div></form>
+    ${button('Salva nei preferiti / ricette', 'save-favorite')}</section>`;
+}
+
+function bucket(date, period) {
+  if (period === 'month') return `${date.slice(0, 7)}-01`;
+  if (period !== 'week') return date;
+  const monday = parseDay(date);
+  monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7);
+  return day(monday);
+}
+const progressMetrics = {
+  duration: ['Durata', 'min', row => row.elapsed / 60],
+  volume: ['Volume con carico', 'kg × rip.', volume],
+  reps: ['Ripetizioni a corpo libero', 'rip.', bodyReps],
+  rounds: ['Giri di circuito', 'giri', row => row.rounds],
+  exerciseTime: ['Tempo degli esercizi', 'min', row => exerciseTime(row) / 60],
+  distance: ['Distanza', 'km', distance]
+};
+
+function charts() {
+  const range = graphRange(graphFilters.training);
+  const rows = [...state.workouts].sort((a, b) => a.date.localeCompare(b.date));
+  const matchingType = rows.filter(row => !progress.type || row.type === progress.type);
+  const selected = matchingType.filter(row => inRange(row.date, range));
+  const totals = Object.entries(progressMetrics).flatMap(([key, [label, unit, measure]]) => {
+    if (key === 'duration') return [];
+    const total = selected.reduce((sum, row) => sum + measure(row), 0);
+    return total > 0 ? [`<li>${label} <strong>${fmt.format(total)} ${unit}</strong></li>`] : [];
+  });
+  const [, unit, measure] = progressMetrics[progress.metric];
+  const data = new Map();
+  const bySession = progress.period === 'session';
+  if (!bySession) {
+    for (const row of selected) {
+      const key = bucket(row.date, progress.period);
+      if (!data.has(key)) {
+        const end = progress.period === 'week' ? nextDate(key, 6) : calendarRange('month', key).end;
+        data.set(key, { date: key < range.start ? range.start : key, end: end > range.end ? range.end : end, value: 0, sessions: 0 });
+      }
+      const point = data.get(key);
+      point.value += measure(row);
+      point.sessions++;
+    }
+  }
+  const series = bySession ? selected.map(row => ({ date: row.date, value: measure(row), name: row.name })) : [...data.values()];
+  const exerciseKey = item => JSON.stringify([item.name.trim().toLowerCase(), item.metric]);
+  const exercises = new Map();
+  matchingType.flatMap(row => row.exercises).forEach(item => exercises.set(exerciseKey(item), `${item.name} · ${metrics[item.metric]}`));
+  const records = matchingType.flatMap(row => row.exercises.filter(item => exerciseKey(item) === progress.exercise)
+    .flatMap(item => completed(item).flatMap(set => {
+      const key = { load: 'load', reps: 'reps', time: 'seconds', distance: 'distance' }[item.metric];
+      if (set[key] === '') return [];
+      const unit = { load: 'kg', reps: 'rip.', time: 's', distance: 'km' }[item.metric];
+      return [{ date: row.date, value: set[key], unit, note: setSummary(set, item.metric) }];
+    })));
+  const bestByDay = new Map();
+  for (const record of records) {
+    if (!inRange(record.date, range)) continue;
+    if (!bestByDay.has(record.date) || record.value > bestByDay.get(record.date).value) bestByDay.set(record.date, record);
+  }
+  const record = records.reduce((best, item) => !best || item.value > best.value ? item : best, null);
+  return `${intro('Progressi')}<div class="stack"><section class="card">${periodControls('training')}</section>
+    <section class="card"><h2>Andamento degli allenamenti</h2>
+    <div class="fields"><label>Tipologia <select data-progress="type">${options({ '': 'Tutte', ...choices(types) }, progress.type)}</select></label>
+    <label>Raggruppa per <select data-progress="period">${options({ session: 'Sessione', week: 'Settimana', month: 'Mese' }, progress.period)}</select></label>
+    <label>Misura <select data-progress="metric">${options(Object.fromEntries(Object.entries(progressMetrics).map(([key, [label]]) => [key, label])), progress.metric)}</select></label></div>
+    ${totals.length ? `<ul class="chart-values" aria-label="Totali degli allenamenti filtrati">${totals.join('')}</ul>` : ''}
+    ${chart([{ name: progressMetrics[progress.metric][0], points: series }], unit, range, bySession)}</section>
+    <section class="card"><h2>Progressi per esercizio</h2>
+    <label>Esercizio <select data-progress="exercise">${options({ '': 'Scegli esercizio', ...Object.fromEntries(exercises) }, progress.exercise)}</select></label>
+    ${record ? `<p><strong>Record personale nello storico</strong> · ${esc(record.note)} · ${dateLabel(record.date)}</p>
+    ${chart([{ name: 'Miglior serie del giorno', points: [...bestByDay.values()] }], record.unit, range)}` :
+    empty(progress.exercise ? 'Nessuna serie per questo esercizio nel periodo scelto.' : 'Seleziona un esercizio con serie registrate.')}</section></div>`;
+}
+
+function dati() {
+  return `${intro('I tuoi dati', 'Lo storico è salvato in questo browser.')}<div class="grid">
+    <section class="card"><h2>Esporta</h2><p>Salva una copia completa o apri i dati in un foglio di calcolo.</p><div class="actions">
+      ${button('Backup JSON', 'export-json', '', '')}${button('Esporta CSV', 'export-csv')}</div></section>
+    <form class="card" id="import-form"><h2>Ripristina da backup</h2><p>Il ripristino sostituisce i dati presenti, compresa la sessione in corso.</p>
+    <label>File di backup <input type="file" name="backup" accept=".json,application/json" required></label><button type="submit">Ripristina</button></form></div>`;
+}
+
+function info() {
+  const sections = [
+    ['oggi', 'Oggi', 'Consulta le ultime attività, l’ultima pesata e le calorie registrate oggi. Se hai una sessione in corso, puoi riprenderla da qui.'],
+    ['allenamenti', 'Allenamenti', 'Avvia una sessione, registra un allenamento passato o crea una scheda da riutilizzare. Le serie con dati contano al salvataggio. Usa l’icona del recupero dopo aver impostato i secondi per l’esercizio. Il timer in alto offre anche cronometro, conto alla rovescia e intervalli.'],
+    ['peso', 'Peso', 'Inserisci data e peso. Scegli il periodo del grafico e tocca un punto per leggere la pesata. La media mobile facoltativa usa una finestra di calcolo legata al periodo selezionato.'],
+    ['alimentazione', 'Alimentazione', 'Registra il totale giornaliero, i singoli pasti o gli alimenti. Se dichiari un totale, l’app mostra quanto hai dettagliato senza sommarlo due volte. Puoi copiare un pasto o salvarlo come ricetta riutilizzabile.'],
+    ['progressi', 'Progressi', 'Scegli le date da mostrare, poi la misura e il raggruppamento. Tocca un punto per leggerne i dati. Per i circuiti, 3 giri con 10 piegamenti e 15 squat per giro fanno 75 ripetizioni. Usa «Un giro da ripetere» se registri il contenuto di un solo giro.'],
+    ['dati', 'Dati', 'Il diario è salvato in questo browser. Esporta un backup JSON per ripristinarlo o spostarlo su un altro dispositivo. Il ripristino sostituisce i dati presenti. Il CSV serve per consultare i dati in un foglio di calcolo. Dopo il primo caricamento l’app può funzionare offline.']
+  ];
+  return `${intro('Info', 'Come usare il diario FitLog.')}<div class="grid">${sections.map(([key, title, description]) =>
+    `<section class="card"><h2>${title}</h2><p>${description}</p>${link('Apri ' + title, key, 'secondary')}</section>`).join('')}</div>`;
+}
+
+function download(filename, contents, type) {
+  const url = URL.createObjectURL(new Blob([contents], { type }));
+  const anchor = Object.assign(document.createElement('a'), { href: url, download: filename });
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportCsv() {
+  const rows = [['Area', 'Data', 'Titolo', 'Tipologia', 'Dettaglio', 'Durata (s)', 'Carico (kg)', 'Ripetizioni', 'Distanza (km)', 'Giri', 'RPE', 'Peso (kg)', 'Energia (kcal)', 'Proteine (g)', 'Carboidrati (g)', 'Grassi (g)']];
+  for (const item of state.workouts) {
+    rows.push(['Allenamento', item.date, item.name, item.type, item.note, item.elapsed, '', '', '', item.rounds]);
+    for (const exercise of item.exercises) for (const set of completed(exercise)) {
+      rows.push(['Serie', item.date, item.name, exercise.name, set.kind ?? 'Normale', set.seconds, set.load, set.reps, set.distance, '', set.rpe]);
+    }
+  }
+  for (const row of state.weights) rows.push(['Pesata', row.date, '', '', '', '', '', '', '', '', '', row.kg]);
+  for (const row of state.foods) {
+    rows.push(['Totale alimentare', row.date, '', '', '', '', '', '', '', '', '', '', foodTotal(row)]);
+    for (const meal of row.meals) {
+      rows.push(['Pasto', row.date, meal.name, '', '', '', '', '', '', '', '', '', mealTotal(meal)]);
+      for (const item of meal.items) {
+        rows.push(['Alimento', row.date, meal.name, '', item.name, '', '', '', '', '', '', '', item.kcal, item.protein, item.carbs, item.fat]);
+      }
+    }
+  }
+  const cell = value => {
+    const text = String(value ?? '');
+    const safe = typeof value === 'string' && /^[\s]*[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+    return `"${safe.replaceAll('"', '""')}"`;
+  };
+  download(`fitlog-${day()}.csv`, '\uFEFF' + rows.map(row =>
+    Array.from({ length: rows[0].length }, (_, index) => cell(row[index])).join(';')).join('\r\n'), 'text/csv;charset=utf-8');
+}
+
+function copyMeal(source, portions = 1) {
+  const scale = value => value === null ? null : value * portions;
+  return { ...source, id: id(), name: portions === 1 ? source.name : `${source.name} (${fmt.format(portions)} porzioni)`,
+    manual: scale(source.manual), items: source.items.map(item => ({ ...item, id: id(), kcal: scale(item.kcal),
+      protein: scale(item.protein), carbs: scale(item.carbs), fat: scale(item.fat) })) };
+}
+const findMeal = () => nutritionEntry()?.meals.find(item => item.id === mealEdit);
+const findSet = (target, item) => {
+  const exercise = item.exercises.find(row => row.id === target.closest('[data-exercise]')?.dataset.exercise);
+  const set = exercise?.sets.find(row => row.id === target.closest('[data-set]')?.dataset.set);
+  return [exercise, set];
+};
+function editMeal(key) {
+  mealEdit = key;
+  foodEdit = '';
+  render();
+  $('#meal-editor')?.scrollIntoView({ block: 'nearest' });
+}
+function remove(list, key) {
+  const index = list.findIndex(item => item.id === key);
+  if (index >= 0) list.splice(index, 1);
+}
+function saveAndRender(message) {
+  persist();
+  render();
+  if (message) notify(message);
+}
+
+view.addEventListener('click', event => {
+  const pager = event.target.closest('[data-history]');
+  if (pager) {
+    const { history, step } = pager.dataset;
+    historyPages[history] += Number(step);
+    render();
+    const previous = view.querySelector(`[data-history="${history}"][data-step="${step}"]:enabled`);
+    (previous ?? view.querySelector(`[data-history="${history}"]:enabled`))?.focus();
+    return;
+  }
+  const point = event.target.closest('.chart-point');
+  if (point) return selectChartPoint(point);
+  const trigger = event.target.closest('button[data-action]');
+  if (!trigger) return;
+  const { action, key } = trigger.dataset;
+  if (!writable && !['export-json', 'export-csv'].includes(action)) return notify('Archiviazione locale non disponibile.');
+  const saved = state.workouts.find(row => row.id === key);
+  const template = state.routines.find(row => row.id === key);
+  const item = activeWorkout();
+  switch (action) {
+    case 'start': {
+      const draft = draftFrom();
+      draft.started = Date.now();
+      return openDraft(draft);
+    }
+    case 'past': return openDraft(draftFrom());
+    case 'resume':
+      workoutEditor = 'draft';
+      if (page() === 'allenamenti') return render();
+      location.hash = 'allenamenti';
+      return;
+    case 'start-routine': {
+      if (!template) return;
+      const draft = draftFrom(template);
+      draft.started = Date.now();
+      return openDraft(draft);
+    }
+    case 'duplicate': return saved && openDraft(draftFrom(saved));
+    case 'edit-workout': return saved && openDraft(structuredClone(saved));
+    case 'new-routine':
+    case 'edit-routine':
+    case 'make-routine':
+      routine = template ? structuredClone(template) : draftFrom(action === 'make-routine' ? saved : null);
+      workoutEditor = 'routine';
+      return render();
+    case 'leave-workout':
+      routine = null;
+      workoutEditor = '';
+      return render();
+    case 'discard':
+      if (!confirm('Scartare questa bozza?')) return;
+      state.draft = null;
+      workoutEditor = '';
+      return saveAndRender('Bozza scartata.');
+    case 'delete-workout':
+    case 'delete-routine':
+      if (!confirm('Eliminare questa voce?')) return;
+      if (state.draft?.id === key) return notify('La sessione è aperta in una bozza.');
+      remove(action === 'delete-workout' ? state.workouts : state.routines, key);
+      return saveAndRender('Voce eliminata.');
+    case 'workout-clock':
+      if (item.started === null) item.started = Date.now();
+      else {
+        item.elapsed = elapsed(item);
+        item.started = null;
+      }
+      break;
+    case 'exercise-rest': {
+      const [exercise] = findSet(trigger, item);
+      if (exercise.rest > 0) timer.recover(exercise.rest);
+      return;
+    }
+    case 'add-exercise':
+      item.exercises.push({ id: id(), name: '', group: '', rest: 0,
+        metric: item.type === 'Cardio' ? 'distance' : 'load', sets: [baseSet()] });
+      break;
+    case 'add-set': {
+      const [exercise] = findSet(trigger, item);
+      const previous = exercise.sets.at(-1);
+      exercise.sets.push(previous ? { ...previous, id: id() } : baseSet());
+      break;
+    }
+    case 'remove-set': {
+      const [exercise, set] = findSet(trigger, item);
+      remove(exercise.sets, set.id);
+      break;
+    }
+    case 'remove-exercise': {
+      const [exercise] = findSet(trigger, item);
+      remove(item.exercises, exercise.id);
+      break;
+    }
+    case 'edit-weight':
+      weightEdit = key;
+      render();
+      return $('#weight-form input')?.focus();
+    case 'cancel-weight':
+      weightEdit = '';
+      return render();
+    case 'delete-weight':
+      if (!confirm('Eliminare la pesata?')) return;
+      remove(state.weights, key);
+      if (weightEdit === key) weightEdit = '';
+      return saveAndRender('Pesata eliminata.');
+    case 'clear-total':
+      nutritionEntry().manual = null;
+      return saveAndRender();
+    case 'new-meal': {
+      const meal = baseMeal('Pasto');
+      ensureNutrition().meals.push(meal);
+      persist();
+      return editMeal(meal.id);
+    }
+    case 'edit-meal': return editMeal(key);
+    case 'close-meal': return editMeal('');
+    case 'delete-meal':
+      if (!confirm('Eliminare il pasto e i suoi alimenti?')) return;
+      remove(nutritionEntry().meals, key);
+      if (mealEdit === key) mealEdit = foodEdit = '';
+      return saveAndRender('Pasto eliminato.');
+    case 'clear-meal-total':
+      findMeal().manual = null;
+      return saveAndRender();
+    case 'edit-food':
+      foodEdit = key;
+      render();
+      return $('#food-form input')?.focus();
+    case 'cancel-food':
+      foodEdit = '';
+      return render();
+    case 'delete-food':
+      if (!confirm('Eliminare l’alimento?')) return;
+      remove(findMeal().items, key);
+      if (foodEdit === key) foodEdit = '';
+      return saveAndRender('Alimento eliminato.');
+    case 'save-favorite':
+      state.favorites.push(copyMeal(findMeal()));
+      return saveAndRender('Pasto salvato nei preferiti.');
+    case 'delete-favorite':
+      if (!confirm('Eliminare il preferito?')) return;
+      remove(state.favorites, key);
+      return saveAndRender('Preferito eliminato.');
+    case 'export-json':
+      return download(`fitlog-${day()}.json`, JSON.stringify(state, null, 2), 'application/json');
+    case 'export-csv': return exportCsv();
+    default: return;
+  }
+  if (workoutEditor === 'draft') persist();
+  render();
+  if (action === 'add-exercise') view.querySelectorAll('[name="exercise-name"]').item(item.exercises.length - 1)?.focus();
+});
+
+function readWorkoutInput(target) {
+  const item = activeWorkout();
+  const [exercise, set] = findSet(target, item);
+  const { name, value } = target;
+  if (target.validity.badInput || target.validity.rangeUnderflow || target.validity.rangeOverflow ||
+      target.validity.stepMismatch || target.validity.tooLong || (name === 'date' && !value)) return;
+  if (name === 'name' || name === 'note' || name === 'type' || name === 'date') item[name] = value;
+  if (name === 'rounds') item.rounds = Number(value);
+  if (name === 'circuit-entry') item.circuitEntry = value;
+  if (name === 'minutes') {
+    item.elapsed = Number(value) * 60;
+    if (item.started !== null) item.started = Date.now();
+  }
+  if (name === 'exercise-name') exercise.name = value;
+  if (name === 'metric' || name === 'group') exercise[name] = value;
+  if (name === 'rest') {
+    exercise.rest = Number(value);
+    const recovery = target.closest('[data-exercise]').querySelector('[data-action="exercise-rest"]');
+    if (recovery) recovery.hidden = exercise.rest === 0;
+  }
+  if (set && ['load', 'reps', 'seconds', 'distance', 'rpe'].includes(name)) set[name] = number(value) ?? '';
+  if (name === 'kind') set.kind = value;
+  if (workoutEditor === 'draft') persist();
+}
+
+view.addEventListener('input', ({ target }) => {
+  if (target.closest('#workout-form') && target.matches('input:not([type=checkbox]), textarea')) readWorkoutInput(target);
+});
+
+view.addEventListener('change', ({ target }) => {
+  if (target.closest('#workout-form')) {
+    if (target.matches('select')) readWorkoutInput(target);
+    if (['type', 'metric', 'circuit-entry'].includes(target.name)) render();
+    if (target.name === 'exercise-name') {
+      const item = activeWorkout();
+      const [exercise] = findSet(target, item);
+      const previous = workoutEditor === 'draft' ? lastExercise(exercise.name, item.id) : null;
+      const summary = target.closest('[data-exercise]').querySelector('[data-previous]');
+      summary.textContent = previous ?
+        'Ultima sessione · ' + completed(previous).map(set => setSummary(set, previous.metric)).join(' / ') : '';
+      summary.hidden = !previous;
+    }
+    return;
+  }
+  if (target.id === 'history-type') {
+    historyType = target.value;
+    historyPages.workout = 0;
+    render();
+    $('#history-type').focus();
+  }
+  if (target.id === 'nutrition-date' && target.value) {
+    nutritionDate = target.value;
+    editMeal('');
+  }
+  if (target.dataset.progress) {
+    progress[target.dataset.progress] = target.value;
+    if (target.dataset.progress === 'type') progress.exercise = '';
+    render();
+  }
+  if (target.id === 'show-average') {
+    showWeightAverage = target.checked;
+    render();
+    $('#show-average').focus();
+  }
+  if (target.dataset.graphPeriod) {
+    const key = target.dataset.graphPeriod;
+    graphFilters[key].mode = target.value;
+    render();
+    view.querySelector(`[data-graph-period="${key}"]`).focus();
+  }
+});
+
+view.addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.target;
+  const fields = new FormData(form);
+  const value = name => fields.get(name);
+  if (form.dataset.graphRange) {
+    const key = form.dataset.graphRange;
+    const start = value('start');
+    const end = value('end');
+    if (Date.parse(end) < Date.parse(start)) {
+      notify('La data finale deve essere uguale o successiva alla data iniziale.');
+      form.elements.end.focus();
+      return;
+    }
+    const days = (Date.parse(end) - Date.parse(start)) / 86400000 + 1;
+    graphFilters[key].custom = { start, end, days };
+    render();
+    view.querySelector(`[data-graph-range="${key}"] button`).focus();
+    return;
+  }
+  if (!writable) return notify('Archiviazione locale non disponibile.');
+  if (form.id === 'workout-form') {
+    const item = activeWorkout();
+    const isRoutine = workoutEditor === 'routine';
+    if (!clean(item.name) || item.exercises.some(row => !clean(row.name))) return notify('Compila il nome dell’allenamento e degli esercizi.');
+    if (item.type === 'Circuito' && item.circuitEntry === 'per-round' && item.rounds < 1) return notify('Inserisci il numero di giri.');
+    item.name = clean(item.name);
+    item.exercises.forEach(row => { row.name = clean(row.name); });
+    const destination = isRoutine ? state.routines : state.workouts;
+    if (!isRoutine) {
+      item.elapsed = elapsed(item);
+      item.started = null;
+      state.draft = null;
+    }
+    remove(destination, item.id);
+    destination.push(item);
+    workoutEditor = '';
+    routine = null;
+    return saveAndRender(isRoutine ? 'Scheda salvata.' : 'Allenamento salvato.');
+  }
+  if (form.id === 'weight-form') {
+    const date = value('date');
+    const existing = state.weights.find(row => row.date === date && row.id !== weightEdit);
+    if (existing && !confirm('Sostituire la pesata di questa data?')) return;
+    if (existing) remove(state.weights, existing.id);
+    if (weightEdit) remove(state.weights, weightEdit);
+    state.weights.push({ id: weightEdit || id(), date, kg: Number(value('kg')) });
+    weightEdit = '';
+    return saveAndRender('Pesata salvata.');
+  }
+  if (form.id === 'nutrition-total') {
+    ensureNutrition().manual = number(value('kcal'));
+    return saveAndRender('Totale aggiornato.');
+  }
+  if (form.id === 'meal-form') {
+    if (!clean(value('name'))) return notify('Inserisci il nome del pasto.');
+    Object.assign(findMeal(), { name: clean(value('name')), manual: number(value('kcal')) });
+    return saveAndRender('Pasto salvato.');
+  }
+  if (form.id === 'food-form') {
+    if (!clean(value('name'))) return notify('Inserisci il nome dell’alimento.');
+    const meal = findMeal();
+    const food = { id: foodEdit || id(), name: clean(value('name')), kcal: Number(value('kcal')),
+      protein: number(value('protein')), carbs: number(value('carbs')), fat: number(value('fat')) };
+    const position = meal.items.findIndex(item => item.id === foodEdit);
+    if (position === -1) meal.items.push(food);
+    else meal.items[position] = food;
+    foodEdit = '';
+    return saveAndRender('Alimento salvato.');
+  }
+  if (form.id === 'copy-meal') {
+    const source = state.foods.flatMap(row => row.meals).find(row => row.id === value('source'));
+    if (!source) return;
+    ensureNutrition().meals.push(copyMeal(source));
+    return saveAndRender('Pasto copiato.');
+  }
+  if (form.matches('.favorite-form')) {
+    const source = state.favorites.find(row => row.id === value('favorite'));
+    if (!source) return;
+    ensureNutrition().meals.push(copyMeal(source, Number(value('portions'))));
+    return saveAndRender('Pasto aggiunto al diario.');
+  }
+  if (form.id === 'import-form') {
+    try {
+      const backup = validateBackup(JSON.parse(await value('backup').text()));
+      if (!confirm('Sostituire tutti i dati con il contenuto del backup?')) return;
+      await writes.catch(() => {});
+      await storage.write(backup);
+      state = backup;
+      routine = null;
+      workoutEditor = weightEdit = mealEdit = foodEdit = '';
+      timer.refresh();
+      render();
+      notify('Backup ripristinato.');
+    } catch (error) {
+      notify(error instanceof SyntaxError ? 'Il file contiene JSON non valido.' : error.message || 'Ripristino fallito.');
+    }
+  }
+});
+
+function placeOverlay(anchor, overlay, preferBelow) {
+  const viewPort = window.visualViewport;
+  const inset = 8;
+  const leftEdge = (viewPort?.offsetLeft ?? 0) + inset;
+  const topEdge = (viewPort?.offsetTop ?? 0) + inset;
+  const rightEdge = leftEdge + (viewPort?.width ?? document.documentElement.clientWidth) - inset * 2;
+  const visualBottom = topEdge + (viewPort?.height ?? window.innerHeight) - inset * 2;
+  const bottomEdge = Math.min(visualBottom, $('.bottom-nav').getBoundingClientRect().top - inset);
+  const rect = anchor.getBoundingClientRect();
+  if (rect.bottom <= topEdge || rect.top >= bottomEdge || bottomEdge <= topEdge) return false;
+  overlay.style.maxWidth = `${rightEdge - leftEdge}px`;
+  overlay.style.maxHeight = '';
+  const { width, height } = overlay.getBoundingClientRect();
+  const above = Math.max(0, rect.top - topEdge - inset);
+  const below = Math.max(0, bottomEdge - rect.bottom - inset);
+  const openBelow = preferBelow ? (height <= below || (height > above && below >= above)) :
+    (height > above && (height <= below || below > above));
+  const available = openBelow ? below : above;
+  const anchored = available >= 36 || height <= available;
+  const maxHeight = anchored ? available : bottomEdge - topEdge;
+  const visibleHeight = Math.min(height, maxHeight);
+  const top = !anchored ? (openBelow ? bottomEdge - visibleHeight : topEdge) :
+    openBelow ? rect.bottom + inset : rect.top - inset - visibleHeight;
+  const left = preferBelow ? rect.right - width : rect.left + (rect.width - width) / 2;
+  overlay.style.maxHeight = `${maxHeight}px`;
+  overlay.style.left = `${Math.max(leftEdge, Math.min(left, rightEdge - width))}px`;
+  overlay.style.top = `${top}px`;
+  return true;
+}
+
+function closeChartPoint(point) {
+  point.setAttribute('aria-expanded', 'false');
+  point.closest('.chart-frame').querySelector('.point-label').hidden = true;
+}
+
+function selectChartPoint(point) {
+  const active = view.querySelector('.chart-point[aria-expanded="true"]');
+  if (active) closeChartPoint(active);
+  if (active === point) return;
+  const label = point.closest('.chart-frame').querySelector('.point-label');
+  label.hidden = false;
+  label.textContent = point.dataset.point;
+  point.setAttribute('aria-expanded', 'true');
+  if (!placeOverlay(point.querySelector('.point-dot'), label, false)) closeChartPoint(point);
+}
+
+function positionMenu(menu) {
+  if (!placeOverlay(menu.querySelector('summary'), menu.querySelector('.menu-actions'), true)) menu.open = false;
+}
+
+function repositionOverlays() {
+  for (const menu of view.querySelectorAll('.action-menu[open]')) positionMenu(menu);
+  const point = view.querySelector('.chart-point[aria-expanded="true"]');
+  if (!point) return;
+  const label = point.closest('.chart-frame').querySelector('.point-label');
+  if (!placeOverlay(point.querySelector('.point-dot'), label, false)) closeChartPoint(point);
+}
+
+view.addEventListener('toggle', event => {
+  if (event.target.matches('.action-menu[open]')) positionMenu(event.target);
+}, true);
+window.addEventListener('resize', repositionOverlays);
+window.addEventListener('scroll', repositionOverlays, { passive: true });
+window.visualViewport?.addEventListener('resize', repositionOverlays);
+window.visualViewport?.addEventListener('scroll', repositionOverlays);
+
+document.addEventListener('click', event => {
+  const menu = event.target.closest('.action-menu');
+  const action = event.target.closest('[data-action]');
+  for (const open of view.querySelectorAll('.action-menu[open]')) {
+    if (open !== menu || action) open.open = false;
+  }
+  if (!event.target.closest('.chart-point, .point-label')) {
+    const active = view.querySelector('.chart-point[aria-expanded="true"]');
+    if (active) closeChartPoint(active);
+  }
+}, true);
+
+document.addEventListener('keydown', event => {
+  const point = event.target.closest('.chart-point');
+  if (point && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    selectChartPoint(point);
+    return;
+  }
+  if (event.key !== 'Escape') return;
+  const active = view.querySelector('.chart-point[aria-expanded="true"]');
+  if (active) closeChartPoint(active);
+  const menu = view.querySelector('.action-menu[open]');
+  if (!menu) return;
+  menu.open = false;
+  menu.querySelector('summary').focus();
+});
+
+window.addEventListener('hashchange', () => {
+  if (!ready) return;
+  render();
+  window.scrollTo(0, 0);
+});
+
+async function start() {
+  $('#today').textContent = new Intl.DateTimeFormat('it-IT', { dateStyle: 'full' }).format(new Date());
+  try {
+    storage = await openStorage();
+    state = await storage.read();
+  } catch {
+    writable = false;
+    notify('Archiviazione locale non disponibile in questo browser.');
+  }
+  timer = setupTimer(() => state.timer, value => {
+    state.timer = value;
+    if (writable) persist();
+  }, notify);
+  timer.refresh();
+  ready = true;
+  render();
+  setInterval(updateWorkoutClock, 250);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
+start();
+

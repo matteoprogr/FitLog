@@ -113,6 +113,7 @@ const graphFilters = {
 };
 let showWeightAverage = false;
 const historyPages = { workout: 0, weight: 0 };
+const chartData = new Map();
 let historyType = '';
 let timer;
 let installPrompt;
@@ -137,20 +138,31 @@ function periodControls(key) {
   </div>`;
 }
 
-function historyList(rows, key, markup, emptyMessage) {
+function paginate(length, requested, buttonAttribute, label) {
   const size = 10;
-  const count = Math.ceil(rows.length / size);
-  const index = Math.max(0, Math.min(historyPages[key], count - 1));
-  historyPages[key] = index;
-  if (!count) return empty(emptyMessage);
-  const pageButton = (direction, label, icon, disabled) =>
-    `<button type="button" class="secondary" data-history="${key}" data-step="${direction}"
-      aria-label="${label}" ${disabled ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon}"/></svg></button>`;
-  return rows.slice(index * size, (index + 1) * size).map(markup).join('') + (count > 1 ?
-    `<div class="pagination" role="group" aria-label="Pagine dello storico">
+  const count = Math.ceil(length / size);
+  const index = Math.max(0, Math.min(requested, count - 1));
+  const pageButton = (direction, name, icon, disabled) =>
+    `<button type="button" class="secondary" ${buttonAttribute} data-step="${direction}" data-index="${index + direction}"
+      aria-label="${name}" ${disabled ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon}"/></svg></button>`;
+  const controls = count > 1 ?
+    `<div class="pagination" role="group" aria-label="${label}">
       ${pageButton(-1, 'Pagina precedente', 'm15 6-6 6 6 6', index === 0)}
       <span role="status">Pagina ${index + 1} di ${count}</span>
-      ${pageButton(1, 'Pagina successiva', 'm9 6 6 6-6 6', index === count - 1)}</div>` : '');
+      ${pageButton(1, 'Pagina successiva', 'm9 6 6 6-6 6', index === count - 1)}</div>` : '';
+  return { index, start: index * size, end: (index + 1) * size, controls };
+}
+
+function historyList(rows, key, markup, emptyMessage) {
+  const { index, start, end, controls } = paginate(rows.length, historyPages[key], `data-history="${key}"`, 'Pagine dello storico');
+  historyPages[key] = index;
+  return rows.length ? rows.slice(start, end).map(markup).join('') + controls : empty(emptyMessage);
+}
+
+function chartDataPage(key, requested = 0) {
+  const labels = chartData.get(key);
+  const { start, end, controls } = paginate(labels.length, requested, `data-chart-page="${key}"`, 'Pagine dei dati del grafico');
+  return `<ul class="chart-values">${labels.slice(start, end).map(label => `<li>${esc(label)}</li>`).join('')}</ul>${controls}`;
 }
 
 function notify(message) {
@@ -173,6 +185,7 @@ function page() {
 
 function render() {
   const active = page();
+  chartData.clear();
   document.querySelectorAll('nav a').forEach(anchor => {
     if (anchor.dataset.page === active) anchor.setAttribute('aria-current', 'page');
     else anchor.removeAttribute('aria-current');
@@ -308,7 +321,7 @@ function openDraft(item) {
   else location.hash = 'allenamenti';
 }
 
-function chart(series, unit, range, bySession = false) {
+function chart(key, series, unit, range, bySession = false) {
   const values = series.flatMap(line => line.points).sort((a, b) => a.date.localeCompare(b.date));
   if (!values.length) return empty('Nessun dato per questa vista.');
   const firstDate = bySession ? values[0].date : range.start;
@@ -319,22 +332,28 @@ function chart(series, unit, range, bySession = false) {
   const min = values.reduce((lowest, point) => Math.min(lowest, point.value), Infinity);
   const low = unit === 'kg' ? min - Math.max((max - min) * .1, .2) : 0;
   const high = max + Math.max((max - low) * .12, unit === 'kg' ? .2 : 1);
+  const ticks = Array.from({ length: 4 }, (_, index) => {
+    const value = low + (high - low) * index / 3;
+    return { value, label: fmt.format(value) };
+  });
+  const left = Math.max(106, Math.min(196, Math.max(...ticks.map(tick => tick.label.length)) * 16 + 14));
+  const right = 612;
+  const middle = (left + right) / 2;
   const x = (date, index) => {
-    if (bySession) return values.length === 1 ? 330 : 56 + 547 * index / (values.length - 1);
-    return start === end ? 330 : 56 + 547 * (parseDay(date).getTime() - start) / (end - start);
+    if (bySession) return values.length === 1 ? middle : left + (right - left) * index / (values.length - 1);
+    return start === end ? middle : left + (right - left) * (parseDay(date).getTime() - start) / (end - start);
   };
   const pointLabel = point => dateRangeLabel(point.date, point.end ?? point.date) + (point.name ? ' · ' + point.name : '');
   const pointDetail = (line, point) => `${pointLabel(point)} · ${line.name} · ${fmt.format(point.value)} ${unit}` +
     (point.sessions ? ` · ${point.sessions} ${point.sessions === 1 ? 'sessione' : 'sessioni'}` : '');
-  const y = value => 188 - 163 * (value - low) / (high - low);
+  const rows = series.flatMap(line => line.points.map(point => ({ date: point.date, label: pointDetail(line, point) })));
+  chartData.set(key, rows.sort((a, b) => a.date.localeCompare(b.date)).map(row => row.label));
+  const y = value => 296 - 261 * (value - low) / (high - low);
   const colors = ['#245c4e', '#90509a', '#a34a24'];
   return `<div class="chart-frame">
-    <svg class="chart" viewBox="0 0 640 225" role="group" aria-label="Grafico in ${esc(unit)}">
-    ${[0, 1, 2, 3].map(index => {
-      const value = low + (high - low) * index / 3;
-      return `<line x1="56" x2="603" y1="${y(value)}" y2="${y(value)}" stroke="#dce5da"/>
-        <text x="50" y="${y(value) + 4}" fill="#526660" text-anchor="end" font-size="12">${fmt.format(value)}</text>`;
-    }).join('')}
+    <svg class="chart" viewBox="0 0 640 350" role="group" aria-label="Grafico in ${esc(unit)}">
+    ${ticks.map(({ value, label }) => `<line x1="${left}" x2="${right}" y1="${y(value)}" y2="${y(value)}" stroke="#dce5da"/>
+        <text class="chart-axis" x="${left - 10}" y="${y(value)}" dominant-baseline="middle" text-anchor="end">${label}</text>`).join('')}
     ${series.map((line, index) => {
       const color = colors[index % colors.length];
       return `<polyline points="${line.points.map((point, position) => `${x(point.date, position)},${y(point.value)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="3"/>
@@ -346,12 +365,11 @@ function chart(series, unit, range, bySession = false) {
             <circle class="point-dot" r="4" fill="${color}"><title>${label}</title></circle></g>`;
         }).join('')}`;
     }).join('')}
-    <text x="56" y="214" fill="#526660" font-size="13">${dateLabel(firstDate)}</text>
-    ${firstDate !== lastDate ? `<text x="603" y="214" text-anchor="end" fill="#526660" font-size="13">${dateLabel(lastDate)}</text>` : ''}
+    <text class="chart-axis" x="${left}" y="337">${dateLabel(firstDate)}</text>
+    ${firstDate !== lastDate ? `<text class="chart-axis" x="${right}" y="337" text-anchor="end">${dateLabel(lastDate)}</text>` : ''}
     </svg><div class="point-label" role="status" hidden></div></div>
     <ul class="chart-values">${series.map((line, index) => `<li><span style="color:${colors[index % colors.length]}" aria-hidden="true">●</span> ${esc(line.name)} (${esc(unit)})</li>`).join('')}</ul>
-    <details><summary>Dati del grafico</summary>${series.map(line => `<div class="entry"><h3>${esc(line.name)}</h3>
-      <ul class="chart-values">${line.points.map(point => `<li>${esc(pointDetail(line, point))}</li>`).join('')}</ul></div>`).join('')}</details>`;
+    <details><summary>Dati del grafico</summary><div data-chart-data>${chartDataPage(key)}</div></details>`;
 }
 
 function weights() {
@@ -370,7 +388,7 @@ function weights() {
     <section class="card"><h2>Andamento</h2>${periodControls('weight')}
       <label class="inline"><input type="checkbox" id="show-average" ${showWeightAverage ? 'checked' : ''}> ${averageName}</label>
       ${showWeightAverage && !average.length ? empty('Servono almeno due pesate nella finestra di calcolo.') : ''}
-      <div id="weight-chart">${chart(series, 'kg', range)}</div></section>
+      <div id="weight-chart">${chart('weight', series, 'kg', range)}</div></section>
     <section class="card"><h2>Storico pesate</h2>${historyList(sorted.reverse(), 'weight', row =>
       `<div class="entry row with-menu"><span><strong>${fmt.format(row.kg)} kg</strong> · ${dateLabel(row.date)}</span>
       ${actionMenu('pesata', button('Modifica', 'edit-weight', row.id), button('Elimina', 'delete-weight', row.id, 'danger'))}</div>`, 'Nessuna pesata ancora.')}</section></div>`;
@@ -499,11 +517,11 @@ function charts() {
     <label>Raggruppa per <select data-progress="period">${options({ session: 'Sessione', week: 'Settimana', month: 'Mese' }, progress.period)}</select></label>
     <label>Misura <select data-progress="metric">${options(Object.fromEntries(Object.entries(progressMetrics).map(([key, [label]]) => [key, label])), progress.metric)}</select></label></div>
     ${totals.length ? `<ul class="chart-values" aria-label="Totali degli allenamenti filtrati">${totals.join('')}</ul>` : ''}
-    ${chart([{ name: progressMetrics[progress.metric][0], points: series }], unit, range, bySession)}</section>
+    ${chart('training', [{ name: progressMetrics[progress.metric][0], points: series }], unit, range, bySession)}</section>
     <section class="card"><h2>Progressi per esercizio</h2>
     <label>Esercizio <select data-progress="exercise">${options({ '': 'Scegli esercizio', ...Object.fromEntries(exercises) }, progress.exercise)}</select></label>
     ${record ? `<p><strong>Record personale nello storico</strong> · ${esc(record.note)} · ${dateLabel(record.date)}</p>
-    ${chart([{ name: 'Miglior serie del giorno', points: [...bestByDay.values()] }], record.unit, range)}` :
+    ${chart('exercise', [{ name: 'Miglior serie del giorno', points: [...bestByDay.values()] }], record.unit, range)}` :
     empty(progress.exercise ? 'Nessuna serie per questo esercizio nel periodo scelto.' : 'Seleziona un esercizio con serie registrate.')}</section></div>`;
 }
 
@@ -625,10 +643,19 @@ function saveAndRender(message) {
 }
 
 view.addEventListener('click', event => {
+  const chartPager = event.target.closest('[data-chart-page]');
+  if (chartPager) {
+    const { chartPage, index, step } = chartPager.dataset;
+    const container = chartPager.closest('[data-chart-data]');
+    container.innerHTML = chartDataPage(chartPage, Number(index));
+    const sameDirection = container.querySelector(`[data-step="${step}"]:enabled`);
+    (sameDirection ?? container.querySelector('[data-chart-page]:enabled'))?.focus();
+    return;
+  }
   const pager = event.target.closest('[data-history]');
   if (pager) {
-    const { history, step } = pager.dataset;
-    historyPages[history] += Number(step);
+    const { history, step, index } = pager.dataset;
+    historyPages[history] = Number(index);
     render();
     const previous = view.querySelector(`[data-history="${history}"][data-step="${step}"]:enabled`);
     (previous ?? view.querySelector(`[data-history="${history}"]:enabled`))?.focus();

@@ -79,7 +79,15 @@ textarea { resize: vertical; }
 .menu-actions, .point-label { position: fixed; width: max-content; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: .75rem; background: var(--white); box-shadow: 0 6px 20px #183c3628; }
 .menu-actions { display: grid; gap: .25rem; padding: .35rem; }
 .menu-actions button { justify-content: flex-start; min-height: 2.75rem; text-align: left; }
-.chart { width: 100%; height: auto; max-height: 20rem; display: block; }
+.chart-frame { container-type: inline-size; }
+.chart { width: 100%; height: auto; max-height: 24rem; display: block; }
+.chart-axis { fill: var(--ink); font-size: 19px; font-variant-numeric: tabular-nums; }
+@container (max-width: 520px) {
+  .chart-axis { font-size: 24px; }
+}
+@container (max-width: 380px) {
+  .chart-axis { font-size: 29px; }
+}
 .chart-point { cursor: pointer; }
 .chart-point:focus-visible, .chart-point[aria-expanded=true] { outline: none; }
 .chart-point:focus-visible .point-dot, .chart-point[aria-expanded=true] .point-dot { stroke: #183c36; stroke-width: 2; r: 6px; }

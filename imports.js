@@ -40,7 +40,7 @@ Usa null quando un valore numerico manca o non si applica; usa 0 soltanto se ind
 export const importFormats = {
   'meal-plan': {
     label: 'Piano alimentare', filename: 'fitlog-esempio-piano-alimentare.json', example: mealExample,
-    prompt: `Converti il piano alimentare allegato in un file JSON importabile in FitLog. Trascrivi il piano senza modificarlo. Crea il file json da scaricare.
+    prompt: `Converti il piano alimentare allegato in un file JSON scaricabile e importabile in FitLog. Mantieni giorni, pasti, alimenti, porzioni e valori già indicati. Integra solo i valori nutrizionali mancanti secondo le regole qui sotto.
 ${instructions}
 
 Formato:
@@ -50,6 +50,10 @@ Regole:
 - Giorni ammessi: monday, tuesday, wednesday, thursday, friday, saturday e sunday. Includi solo i giorni presenti, una volta ciascuno.
 - Includi quantità e unità nel nome dell’alimento, quando indicate. Usa note per preparazione o altre indicazioni del pasto, oppure una stringa vuota.
 - kcal indica le chilocalorie. protein, carbs e fat sono in grammi e si riferiscono alla porzione indicata.
+- Per ciascun alimento controlla separatamente kcal, carbs, fat e protein. Cerca online solo i valori mancanti. Conserva ogni valore già presente, incluso uno zero esplicito, anche se la fonte online riporta un valore diverso.
+- Per un prodotto di marca cerca prima l’etichetta nutrizionale esatta. Se manca o non riporta tutti i valori richiesti, usa una voce generica comparabile da una tabella ufficiale di composizione. Sceglila in base al tipo di alimento, alla preparazione (per esempio crudo o cotto) e alle caratteristiche rilevanti indicate nel piano, come intero, scremato o senza zuccheri aggiunti. Se trovi una corrispondenza ragionevole, preferisci la stima a null.
+- Riporta i valori per la porzione del piano. Se la fonte riporta valori per 100 g e il piano indica 150 g, moltiplica per 1,5. Se la porzione è espressa in unità, per esempio una mela, puoi usare il peso medio di una unità riportato da una fonte e indicarlo nelle note. Chiedi un chiarimento o usa null solo se manca una porzione utilizzabile, anche approssimativa, oppure se non trovi una fonte o un alimento comparabile credibile.
+- In note del pasto conserva le indicazioni originali. Per i valori approssimati, scrivi «stima».
 - Compila le kcal del pasto soltanto se il documento riporta quel totale. Se c’è soltanto una descrizione, usa note e lascia items vuoto.`
   },
   'workout-routine': {

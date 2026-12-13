@@ -742,6 +742,7 @@ function importHelp() {
     <h2>Importazione da file</h2>
     <p>Allega il documento originale alla tua AI e incolla il prompt corrispondente. Se contiene dati personali che preferisci tenere privati, rimuovili prima di allegarlo.</p>
     <p><strong>Prima di caricare il JSON, confrontalo con l’originale.</strong> Verifica i giorni della settimana, i pasti, le porzioni e le calorie oppure le assegnazioni delle schede, gli esercizi, le serie, i carichi, le ripetizioni e i recuperi. Controlla gli stessi dati nell’anteprima di FitLog prima di confermare.</p>
+    <p>Per i valori nutrizionali integrati da Internet, verifica nelle note le fonti e le stime. Controlla che l’alimento generico usato sia comparabile e che i valori si riferiscano alla porzione indicata nel piano.</p>
     ${Object.entries(importFormats).map(([type, format]) => `<details class="entry prompt-details">
       <summary>${format.label}</summary>
       <div class="actions">${button('Copia prompt', 'copy-import-prompt', type, '')}

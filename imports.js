@@ -10,13 +10,27 @@ const mealExample = {
     items: [{ name: 'Yogurt 150 g', kcal: 120, protein: null, carbs: null, fat: null }]
   }] }]
 };
-const workoutExample = {
-  version: 1, type: 'workout-routine', name: 'Allenamento A', workoutType: 'Sala pesi',
+const workoutDetails = {
+  name: 'Allenamento A', workoutType: 'Sala pesi',
   note: '', rounds: null, circuitEntry: null,
   exercises: [{ name: 'Squat', metric: 'load', restSeconds: 90, superset: '',
     sets: Array.from({ length: 3 }, () => ({
       loadKg: 40, reps: 8, durationSeconds: null, distanceKm: null, kind: 'Normale'
     })) }]
+};
+const workoutExample = { version: 1, type: 'workout-routine', day: 'monday', ...workoutDetails };
+export const workoutProgramExample = {
+  filename: 'fitlog-esempio-programma-allenamento.json',
+  example: {
+    version: 1, type: 'workout-program', days: [
+      { day: 'monday', routines: [workoutDetails] },
+      { day: 'wednesday', routines: [{
+        name: 'Mobilità', workoutType: 'Altro', note: '', rounds: null, circuitEntry: null,
+        exercises: [{ name: 'Plank', metric: 'time', restSeconds: 30, superset: '',
+          sets: [{ loadKg: null, reps: null, durationSeconds: 30, distanceKm: null, kind: 'Normale' }] }]
+      }] }
+    ]
+  }
 };
 
 const instructions = `Mantieni l’ordine delle voci. Se un dato ambiguo impedisce di compilare il file, chiedimi di chiarirlo.
@@ -40,13 +54,20 @@ Regole:
   },
   'workout-routine': {
     label: 'Scheda di allenamento', filename: 'fitlog-esempio-scheda-allenamento.json', example: workoutExample,
-    prompt: `Converti la scheda di allenamento allegata in un file JSON importabile in FitLog. Se contiene più schede, chiedimi quale convertire. Crea il file json da scaricare.
+    prompt: `Converti il documento di allenamento allegato in un file JSON scaricabile e importabile in FitLog.
 ${instructions}
 
-Formato:
+Per una singola scheda, usa workout-routine:
 ${JSON.stringify(workoutExample, null, 2)}
 
+Per un programma che assegna più schede o la stessa scheda a più giorni, usa workout-program:
+${JSON.stringify(workoutProgramExample.example, null, 2)}
+
 Regole:
+- Giorni ammessi: monday, tuesday, wednesday, thursday, friday, saturday e sunday.
+- Per workout-routine usa day quando il giorno della settimana è esplicito, oppure null se manca. Per indicazioni come «Giorno 1» o «Allenamento A», chiedimi il giorno oppure lascia day a null.
+- Per workout-program includi solo i giorni espliciti, una volta ciascuno, e inserisci una o più schede in routines. Se un giorno è ambiguo, chiedimi di chiarirlo. Se più schede sono prive di assegnazione, chiedimi quale convertire separatamente.
+- Nelle voci di routines usa i campi della scheda di allenamento, con il giorno indicato nel gruppo esterno. Ometti version, type e day nelle singole voci di routines.
 - workoutType ammette ${WORKOUT_TYPES.join(', ')}.
 - metric ammette load per carico e ripetizioni, reps per ripetizioni a corpo libero, time per esercizi a tempo e distance per distanza.
 - Indica loadKg in kg, durationSeconds e restSeconds in secondi, distanceKm in km. Il recupero deve essere in secondi interi.
@@ -119,22 +140,22 @@ function readPlan(document) {
   }, true);
 }
 
+const routineFields = ['name', 'workoutType', 'note', 'rounds', 'circuitEntry', 'exercises'];
 const fieldsByMeasure = {
   load: ['loadKg', 'reps'], reps: ['reps'], time: ['durationSeconds'], distance: ['distanceKm', 'durationSeconds']
 };
-function readRoutine(document) {
-  object(document, 'File', ['version', 'type', 'name', 'workoutType', 'note', 'rounds', 'circuitEntry', 'exercises']);
-  const name = text(document.name, 'Scheda → name', true);
-  const type = choose(document.workoutType, 'Scheda → workoutType', WORKOUT_TYPES);
-  const rounds = number(document.rounds, 'Scheda → rounds', { integer: true, min: 1 });
+function readRoutine(document, path) {
+  const name = text(document.name, `${path} → name`, true);
+  const type = choose(document.workoutType, `${path} → workoutType`, WORKOUT_TYPES);
+  const rounds = number(document.rounds, `${path} → rounds`, { integer: true, min: 1 });
   const circuitEntry = document.circuitEntry ?? null;
   if (type === 'Circuito') {
-    choose(circuitEntry, 'Scheda → circuitEntry', ['per-round', 'total']);
-    if (circuitEntry === 'per-round' && rounds === null) fail('Scheda → rounds', 'indica il numero di giri per le serie per giro');
+    choose(circuitEntry, `${path} → circuitEntry`, ['per-round', 'total']);
+    if (circuitEntry === 'per-round' && rounds === null) fail(`${path} → rounds`, 'indica il numero di giri per le serie per giro');
   } else if (rounds !== null || circuitEntry !== null) {
-    fail('Scheda → Circuito', 'usa null per rounds e circuitEntry quando il tipo di allenamento non è Circuito');
+    fail(`${path} → Circuito`, 'usa null per rounds e circuitEntry quando il tipo di allenamento non è Circuito');
   }
-  const exercises = list(document.exercises, 'Esercizi', (value, path) => {
+  const exercises = list(document.exercises, `${path} → Esercizi`, (value, path) => {
     const exercise = object(value, path, ['name', 'metric', 'restSeconds', 'superset', 'sets']);
     const name = text(exercise.name, `${path} → name`, true);
     const label = `${path} (${name})`;
@@ -151,7 +172,27 @@ function readRoutine(document) {
     return { name, metric, sets, restSeconds: number(exercise.restSeconds, `${label} → restSeconds`, { integer: true, max: 86400 }),
       superset: text(exercise.superset, `${label} → superset`) };
   }, true);
-  return { name, type, rounds, circuitEntry, exercises, note: text(document.note, 'Scheda → note') };
+  return { name, type, rounds, circuitEntry, exercises, note: text(document.note, `${path} → note`) };
+}
+
+function readWorkoutImport(document) {
+  if (document.type === 'workout-routine') {
+    object(document, 'File', ['version', 'type', 'day', ...routineFields]);
+    const day = document.day == null ? null : choose(document.day, 'Scheda → day', DAYS);
+    return [{ day, routines: [readRoutine(document, 'Scheda')] }];
+  }
+  if (document.type !== 'workout-program') fail('File → type', 'per questa sezione serve workout-routine o workout-program');
+  object(document, 'File', ['version', 'type', 'days']);
+  const seen = new Set();
+  return list(document.days, 'Giorni', (value, path) => {
+    const entry = object(value, path, ['day', 'routines']);
+    const day = choose(entry.day, `${path} → day`, DAYS);
+    if (seen.has(day)) fail(path, `il giorno ${day} compare più di una volta`);
+    seen.add(day);
+    const routines = list(entry.routines, `${dayLabels[DAYS.indexOf(day)]} → Schede`, (value, path) =>
+      readRoutine(object(value, path, routineFields), path), true);
+    return { day, routines };
+  }, true);
 }
 
 export function parseImport(source, expectedType) {
@@ -163,8 +204,8 @@ export function parseImport(source, expectedType) {
   }
   object(document, 'File');
   if (document.version !== 1) fail('File → version', 'usa la versione 1 del formato FitLog');
+  if (expectedType === 'workout-routine') return readWorkoutImport(document);
   if (document.type !== expectedType) fail('File → type', `per questa sezione serve ${expectedType}`);
-  if (expectedType === 'workout-routine') return readRoutine(document);
   const days = readPlan(document);
   if (!days.some(entry => entry.meals.length)) fail('Giorni', 'includi almeno un pasto da importare');
   return days;

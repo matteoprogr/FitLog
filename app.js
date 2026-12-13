@@ -1,7 +1,7 @@
 import { initialState, openStorage, validateBackup } from './storage.js';
 import { clock, elapsed, setupTimer } from './timer.js';
 import { mealsForDate, plannedVersion, setDailyOverride, setDailySkip, setPlannedVersion, setRecurringMeal, weekday } from './meal-plan.js';
-import { DAYS, SET_KINDS, WORKOUT_TYPES, importFormats, parseImport } from './imports.js';
+import { DAYS, SET_KINDS, WORKOUT_TYPES, importFormats, parseImport, workoutProgramExample } from './imports.js';
 
 const $ = selector => document.querySelector(selector);
 const view = $('#view');
@@ -272,7 +272,7 @@ function workouts() {
     ${state.draft ? `<p>${esc(state.draft.name || 'Allenamento in corso')} · ${clock(elapsed(state.draft))}</p>` : ''}</section>
     ${workoutProgram()}
     <section class="card"><div class="row"><h2>Schede</h2><div class="actions">
-    ${button('Importa scheda', 'open-file-import', 'workout-routine')}${button('Nuova scheda', 'new-routine', '', '')}</div></div>
+    ${button('Importa scheda o programma', 'open-file-import', 'workout-routine')}${button('Nuova scheda', 'new-routine', '', '')}</div></div>
     ${state.routines.length ? state.routines.map(item => workoutRow(item, 'routine')).join('') : empty('Crea una scheda da riutilizzare negli allenamenti.')}</section>
     ${importPanel('workout-routine')}
     <section class="card"><div class="row"><h2>Storico</h2><label>Tipologia <select id="history-type">${options({ '': 'Tutte', ...choices(types) }, historyType)}</select></label></div>
@@ -741,11 +741,12 @@ function importHelp() {
   return `<section class="card" id="import-help">
     <h2>Importazione da file</h2>
     <p>Allega il documento originale alla tua AI e incolla il prompt corrispondente. Se contiene dati personali che preferisci tenere privati, rimuovili prima di allegarlo.</p>
-    <p><strong>Prima di caricare il JSON, confrontalo con l’originale.</strong> Controlla giorni, pasti, porzioni e calorie oppure esercizi, serie, carichi, ripetizioni e recuperi. Verifica gli stessi dati nell’anteprima di FitLog prima di confermare.</p>
+    <p><strong>Prima di caricare il JSON, confrontalo con l’originale.</strong> Verifica i giorni della settimana, i pasti, le porzioni e le calorie oppure le assegnazioni delle schede, gli esercizi, le serie, i carichi, le ripetizioni e i recuperi. Controlla gli stessi dati nell’anteprima di FitLog prima di confermare.</p>
     ${Object.entries(importFormats).map(([type, format]) => `<details class="entry prompt-details">
       <summary>${format.label}</summary>
       <div class="actions">${button('Copia prompt', 'copy-import-prompt', type, '')}
-      ${button('Scarica esempio JSON', 'download-import-example', type)}</div>
+      ${button('Scarica esempio JSON', 'download-import-example', type)}
+      ${type === 'workout-routine' ? button('Scarica esempio programma settimanale', 'download-import-example', 'workout-program') : ''}</div>
       <label>Prompt per ${format.label.toLowerCase()}
         <textarea id="prompt-${type}" rows="12" readonly>${esc(format.prompt)}</textarea>
       </label></details>`).join('')}
@@ -842,15 +843,14 @@ function previewMealPlan(draft) {
       }).join('')}</ul>` : ''}</div>`).join('')}</section>`).join('');
 }
 
-function previewRoutine(data) {
-  const duplicate = state.routines.some(item => normalizeName(item.name) === normalizeName(data.name));
+function previewRoutine(data, warning) {
   const circuit = data.type === 'Circuito' ? [
     importNumber(data.rounds, 'giri'), data.circuitEntry === 'per-round' ? 'Serie di un giro' : 'Serie dell’intero circuito'
   ].filter(Boolean) : [];
-  return `<h3>${esc(data.name)}</h3><p>${[esc(data.type), ...circuit].join(' · ')}</p>
+  return `<h4>${esc(data.name)}</h4><p>${[esc(data.type), ...circuit].join(' · ')}</p>
     ${data.note ? `<p class="meal-note">${esc(data.note)}</p>` : ''}
-    ${duplicate ? '<p class="import-warning">Esiste già una scheda con questo nome. La nuova scheda verrà aggiunta come voce separata.</p>' : ''}
-    ${data.exercises.map(exercise => `<section class="entry"><h3>${esc(exercise.name)}</h3>
+    ${warning ? `<p class="import-warning">${warning}</p>` : ''}
+    ${data.exercises.map(exercise => `<section class="entry"><strong>${esc(exercise.name)}</strong>
       <p>${metrics[exercise.metric]}${exercise.restSeconds !== null ? ` · Recupero ${fmt.format(exercise.restSeconds)} s` : ''}
       ${exercise.superset ? ` · Superserie ${esc(exercise.superset)}` : ''}</p>
       ${exercise.sets.length ? `<ol class="meal-items">${exercise.sets.map(set => {
@@ -860,12 +860,29 @@ function previewRoutine(data) {
       }).join('')}</ol>` : empty('Nessuna serie specificata.')}</section>`).join('')}`;
 }
 
+function previewWorkoutImport(groups) {
+  const names = new Set(state.routines.map(item => normalizeName(item.name)));
+  const seen = new Set();
+  return groups.map(({ day, routines }) => `<section class="entry">
+    <h3>${day === null ? 'Senza assegnazione settimanale' : weekdays[DAYS.indexOf(day)]}</h3>
+    ${routines.map(routine => {
+      const signature = JSON.stringify(routine);
+      const name = normalizeName(routine.name);
+      let warning = '';
+      if (seen.has(signature)) warning = 'Questa scheda è già presente nel file. Verrà salvata una sola volta e assegnata ai giorni indicati.';
+      else if (names.has(name)) warning = 'Esiste già una scheda con questo nome. La nuova scheda verrà aggiunta come voce separata.';
+      seen.add(signature);
+      names.add(name);
+      return `<div class="import-preview-entry">${previewRoutine(routine, warning)}</div>`;
+    }).join('')}</section>`).join('');
+}
+
 function importPanel(type) {
   if (fileImport?.type !== type) return '';
   const draft = fileImport;
   const meals = type === 'meal-plan';
   return `<section class="card" id="file-import">
-    <div class="row"><h2 tabindex="-1">${meals ? 'Importa piano alimentare' : 'Importa scheda di allenamento'}</h2>
+    <div class="row"><h2 tabindex="-1">${meals ? 'Importa piano alimentare' : 'Importa scheda o programma di allenamento'}</h2>
       ${button('Chiudi', 'close-file-import')}</div>
     <form class="fields" id="read-import-file">
       <label>File JSON <input type="file" name="document" accept=".json,application/json" required></label>
@@ -877,7 +894,7 @@ function importPanel(type) {
       <p>Confronta l’anteprima con il documento originale prima di confermare.</p>
       <form class="stack" id="confirm-file-import">
         ${meals ? required(field('Valido dal', 'import-date', draft.date, 'type="date"')) : ''}
-        <div class="stack" id="import-preview-data">${meals ? previewMealPlan(draft) : previewRoutine(draft.data)}</div>
+        <div class="stack" id="import-preview-data">${meals ? previewMealPlan(draft) : previewWorkoutImport(draft.data)}</div>
         <div class="actions"><button type="submit">Conferma importazione</button></div>
       </form></section>` : ''}</section>`;
 }
@@ -900,13 +917,26 @@ function saveImportedFile(draft, date) {
     fileImport = null;
     return saveAndRender(`Piano importato. ${slots.length} ${slots.length === 1 ? 'pasto aggiunto' : 'pasti aggiunti'}.`);
   }
-  const { name, type, note, rounds, circuitEntry, exercises } = draft.data;
-  state.routines.push({ ...baseWorkout(), name, type, note, rounds: rounds ?? 0, circuitEntry: circuitEntry ?? 'total',
-    exercises: exercises.map(exercise => ({ id: id(), name: exercise.name, metric: exercise.metric, group: exercise.superset,
-      rest: exercise.restSeconds ?? 0, sets: exercise.sets.map(set => ({ ...baseSet(), load: set.loadKg ?? '',
-        reps: set.reps ?? '', seconds: set.durationSeconds ?? '', distance: set.distanceKm ?? '', kind: set.kind })) })) });
+  const imported = new Map();
+  let assignments = 0;
+  for (const { day, routines } of draft.data) {
+    for (const source of routines) {
+      const signature = JSON.stringify(source);
+      if (!imported.has(signature)) {
+        const { name, type, note, rounds, circuitEntry, exercises } = source;
+        const routine = { ...baseWorkout(), name, type, note, rounds: rounds ?? 0, circuitEntry: circuitEntry ?? 'total',
+          exercises: exercises.map(exercise => ({ id: id(), name: exercise.name, metric: exercise.metric, group: exercise.superset,
+            rest: exercise.restSeconds ?? 0, sets: exercise.sets.map(set => ({ ...baseSet(), load: set.loadKg ?? '',
+              reps: set.reps ?? '', seconds: set.durationSeconds ?? '', distance: set.distanceKm ?? '', kind: set.kind })) })) };
+        imported.set(signature, routine.id);
+        state.routines.push(routine);
+      }
+      if (day !== null && addProgramRoutine(DAYS.indexOf(day), imported.get(signature))) assignments++;
+    }
+  }
   fileImport = null;
-  saveAndRender('Scheda importata.');
+  const count = imported.size === 1 ? '1 scheda importata' : `${imported.size} schede importate`;
+  saveAndRender(assignments ? `${count}. ${assignments === 1 ? '1 assegnazione' : `${assignments} assegnazioni`} nel programma settimanale.` : `${count}.`);
 }
 
 function exportCsv() {
@@ -1101,7 +1131,7 @@ view.addEventListener('click', async event => {
   if (action === 'install-app') return installApp(trigger);
   if (action === 'copy-import-prompt') return copyImportPrompt(key, trigger);
   if (action === 'download-import-example') {
-    const format = importFormats[key];
+    const format = key === 'workout-program' ? workoutProgramExample : importFormats[key];
     return download(format.filename, JSON.stringify(format.example, null, 2) + '\n', 'application/json');
   }
   if (!writable && !['export-json', 'export-csv'].includes(action)) return notify('Archiviazione locale non disponibile.');

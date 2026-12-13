@@ -118,7 +118,7 @@ let planDay = null;
 let planEditor = null;
 let mealEdit = '';
 let foodEdit = '';
-let progress = { type: '', period: 'week', metric: 'duration', exercise: '' };
+let progress = { type: '', period: 'session', metric: 'duration', exercise: '' };
 const graphFilters = {
   weight: { mode: 'week', custom: customRange() },
   training: { mode: 'week', custom: customRange() }
@@ -270,7 +270,7 @@ function workoutForm(item, isRoutine) {
   const setField = (label, key, set, step, max) => numeric(label, key, set[key], 0, step, max);
   return `${intro(isRoutine ? 'Scheda di allenamento' : state.workouts.some(row => row.id === item.id) ? 'Dettagli sessione' : 'Sessione di allenamento')}
     <form id="workout-form" class="stack">
-      <section class="card"><div class="fields">
+      <section class="card${isRoutine ? '' : ' with-menu workout-details'}"><div class="fields">
         ${required(field('Nome', 'name', item.name, 'maxlength="100" placeholder="Es. Full body"'))}
         <label>Tipologia <select name="type">${options(choices(types), item.type)}</select></label>
         ${isRoutine ? '' : required(field('Data', 'date', item.date, 'type="date"'))}
@@ -283,7 +283,10 @@ function workoutForm(item, isRoutine) {
       ${item.type === 'Circuito' && item.circuitEntry === 'per-round' ? '<small>Le misure delle serie saranno moltiplicate per il numero di giri.</small>' : ''}
       ${isRoutine ? '' : `<div class="actions"><strong id="workout-clock">${clock(elapsed(item))}</strong>
         ${button(item.started === null ? 'Avvia cronometro' : 'Pausa cronometro', 'workout-clock')}</div>`}
-      <label>Note <textarea name="note" rows="2">${esc(item.note)}</textarea></label></section>
+      <label>Note <textarea name="note" rows="2">${esc(item.note)}</textarea></label>
+      ${isRoutine ? '' : actionMenu('allenamento', button('Torna alle schede', 'leave-workout'),
+        button('Scarta bozza', 'discard', '', 'danger'))}
+      </section>
       ${item.exercises.map(exercise => {
         const previous = isRoutine ? null : lastExercise(exercise.name, item.id);
         return `<section class="card with-menu" data-exercise="${esc(exercise.id)}">
@@ -308,8 +311,7 @@ function workoutForm(item, isRoutine) {
       }).join('')}
       <section class="card actions">${button('Aggiungi esercizio', 'add-exercise')}
         <button type="submit">${isRoutine ? 'Salva scheda' : 'Salva allenamento'}</button>
-        ${button(isRoutine ? 'Annulla' : 'Torna alle schede', 'leave-workout')}
-        ${isRoutine ? '' : button('Scarta bozza', 'discard', '', 'danger')}</section>
+        ${isRoutine ? button('Annulla', 'leave-workout') : ''}</section>
     </form>`;
 }
 
@@ -338,7 +340,7 @@ function openDraft(item) {
   else location.hash = 'allenamenti';
 }
 
-function chart(key, series, unit, range, bySession = false) {
+function chart(key, series, unit, range, { bySession = false, integerTicks = false } = {}) {
   const values = series.flatMap(line => line.points).sort((a, b) => a.date.localeCompare(b.date));
   if (!values.length) return empty('Nessun dato per questa vista.');
   const firstDate = bySession ? values[0].date : range.start;
@@ -347,10 +349,13 @@ function chart(key, series, unit, range, bySession = false) {
   const end = parseDay(lastDate).getTime();
   const max = values.reduce((highest, point) => Math.max(highest, point.value), -Infinity);
   const min = values.reduce((lowest, point) => Math.min(lowest, point.value), Infinity);
-  const low = unit === 'kg' ? min - Math.max((max - min) * .1, .2) : 0;
-  const high = max + Math.max((max - low) * .12, unit === 'kg' ? .2 : 1);
+  const paddedLow = unit === 'kg' ? min - Math.max((max - min) * .1, .2) : 0;
+  const paddedHigh = max + Math.max((max - paddedLow) * .12, unit === 'kg' ? .2 : 1);
+  const low = integerTicks ? Math.max(0, Math.floor(paddedLow)) : paddedLow;
+  const step = integerTicks ? Math.max(1, Math.ceil((paddedHigh - low) / 3)) : (paddedHigh - low) / 3;
+  const high = low + 3 * step;
   const ticks = Array.from({ length: 4 }, (_, index) => {
-    const value = low + (high - low) * index / 3;
+    const value = low + index * step;
     return { value, label: fmt.format(value) };
   });
   const left = Math.max(106, Math.min(196, Math.max(...ticks.map(tick => tick.label.length)) * 16 + 14));
@@ -558,7 +563,10 @@ function nutrition() {
   const macros = meals.flatMap(item => item.items);
   const macroTotals = [['protein', 'Proteine'], ['carbs', 'Carboidrati'], ['fat', 'Grassi']]
     .filter(([key]) => macros.some(item => item[key] !== null))
-    .map(([key, label]) => `${label} ${fmt.format(macros.reduce((sum, item) => sum + (item[key] ?? 0), 0))} g`).join(' · ');
+    .map(([key, label]) => {
+      const grams = macros.reduce((sum, item) => sum + (item[key] ?? 0), 0);
+      return `<div><dt>${label}</dt><dd>${fmt.format(grams)} g</dd></div>`;
+    });
   const tabs = `<div class="actions nutrition-tabs" role="group" aria-label="Viste alimentazione">
     ${['diary', 'plan'].map((tab, index) => `<button type="button" class="secondary" data-action="nutrition-tab" data-key="${tab}"
       aria-pressed="${tab === nutritionTab}">${index ? 'Piano settimanale' : 'Diario giornaliero'}</button>`).join('')}</div>`;
@@ -572,7 +580,8 @@ function nutrition() {
     <form id="nutrition-total" class="fields">${numeric('Totale dichiarato (kcal)', 'kcal', entry?.manual)}
     <button type="submit">Salva totale</button>${entry?.manual != null ? button('Usa somma dei pasti', 'clear-total') : ''}</form>
     ${entry?.manual != null ? `<small>${fmt.format(detailed)} kcal attribuite ai pasti · ${totalLabel(entry.manual, detailed)}</small>` : ''}
-    ${macroTotals ? `<p><small>Macronutrienti degli alimenti registrati · ${macroTotals}</small></p>` : ''}</section>
+    ${macroTotals.length ? `<div><h3 id="macro-heading">Macronutrienti degli alimenti registrati</h3>
+      <dl class="macro-totals" aria-labelledby="macro-heading">${macroTotals.join('')}</dl></div>` : ''}</section>
     ${plannedDay()}${planEditor ? planMealForm() : ''}
     <section class="card"><div class="row"><h2>Pasti registrati</h2>${button('Aggiungi pasto', 'new-meal', '', '')}</div>
     ${meals.length ? meals.map(item => `<div class="entry row with-menu"><div><strong>${esc(item.name || 'Nuovo pasto')}</strong><br><small>${mealCalories(item)} · ${item.items.length} alimenti</small>${item.note ? `<p class="meal-note">${esc(item.note)}</p>` : ''}</div>
@@ -672,11 +681,11 @@ function charts() {
     <label>Raggruppa per <select data-progress="period">${options({ session: 'Sessione', week: 'Settimana', month: 'Mese' }, progress.period)}</select></label>
     <label>Misura <select data-progress="metric">${options(Object.fromEntries(Object.entries(progressMetrics).map(([key, [label]]) => [key, label])), progress.metric)}</select></label></div>
     ${totals.length ? `<ul class="chart-values" aria-label="Totali degli allenamenti filtrati">${totals.join('')}</ul>` : ''}
-    ${chart('training', [{ name: progressMetrics[progress.metric][0], points: series }], unit, range, bySession)}</section>
+    ${chart('training', [{ name: progressMetrics[progress.metric][0], points: series }], unit, range, { bySession, integerTicks: true })}</section>
     <section class="card"><h2>Progressi per esercizio</h2>
     <label>Esercizio <select data-progress="exercise">${options({ '': 'Scegli esercizio', ...Object.fromEntries(exercises) }, progress.exercise)}</select></label>
     ${record ? `<p><strong>Record personale nello storico</strong> · ${esc(record.note)} · ${dateLabel(record.date)}</p>
-    ${chart('exercise', [{ name: 'Miglior serie del giorno', points: [...bestByDay.values()] }], record.unit, range)}` :
+    ${chart('exercise', [{ name: 'Miglior serie del giorno', points: [...bestByDay.values()] }], record.unit, range, { integerTicks: true })}` :
     empty(progress.exercise ? 'Nessuna serie per questo esercizio nel periodo scelto.' : 'Seleziona un esercizio con serie registrate.')}</section></div>`;
 }
 

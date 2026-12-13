@@ -71,7 +71,9 @@ textarea { resize: vertical; }
 .with-menu { position: relative; padding-inline-end: 3.3rem; overflow-wrap: anywhere; min-height: 3.75rem; }
 .with-menu > .action-menu, .with-menu > .actions > .action-menu, .with-menu > form > .action-menu { position: absolute; top: .55rem; right: 0; }
 .with-menu.card { padding-inline-end: 4.5rem; }
-.with-menu.card > .actions > .action-menu { top: .9rem; right: 1.15rem; }
+.with-menu.card > .actions > .action-menu, .with-menu.card > .action-menu { top: .9rem; right: 1.15rem; }
+.workout-details.with-menu { padding-inline-end: 1.2rem; }
+.workout-details > .fields:first-child { padding-inline-end: 3.3rem; }
 .action-menu { position: relative; }
 .action-menu summary { list-style: none; display: grid; place-items: center; min-width: 2.75rem; min-height: 2.75rem; border-radius: .75rem; background: var(--mint); font-weight: 800; letter-spacing: .12em; }
 .action-menu summary::-webkit-details-marker { display: none; }
@@ -108,6 +110,11 @@ textarea { resize: vertical; }
 .plan-meal > small { display: block; }
 .meal-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .meal-items { margin: .35rem 0; padding-inline-start: 1.15rem; overflow-wrap: anywhere; }
+.macro-totals { width: min(100%, 20rem); margin: .35rem 0 0; font-variant-numeric: tabular-nums; }
+.macro-totals > div { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; padding-block: .3rem; }
+.macro-totals > div + div { border-top: 1px solid #dcd5ad; }
+.macro-totals dt { grid-area: 1 / 2; text-align: right; }
+.macro-totals dd { grid-area: 1 / 1; margin: 0; font-weight: 650; }
 .pagination { display: flex; justify-content: center; align-items: center; gap: .8rem; }
 .pagination button { width: 2.75rem; height: 2.75rem; padding: .55rem; }
 .pagination button:disabled { opacity: .45; cursor: default; }

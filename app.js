@@ -309,7 +309,7 @@ function workoutForm(item, isRoutine) {
             ${actionMenu(exercise.name || 'esercizio', button('Rimuovi esercizio', 'remove-exercise', '', 'danger'))}</div>
         </section>`;
       }).join('')}
-      <section class="card actions">${button('Aggiungi esercizio', 'add-exercise')}
+      <section class="card actions${isRoutine ? '' : ' workout-footer'}">${button('Aggiungi esercizio', 'add-exercise')}
         <button type="submit">${isRoutine ? 'Salva scheda' : 'Salva allenamento'}</button>
         ${isRoutine ? button('Annulla', 'leave-workout') : ''}</section>
     </form>`;

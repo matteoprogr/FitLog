@@ -184,6 +184,35 @@ function notify(message) {
   notification = setTimeout(() => { $('#status').textContent = ''; }, 4500);
 }
 
+const confirmDialog = $('#confirm-dialog');
+let confirmationPending = false;
+
+function confirmAction(trigger, title, action, message) {
+  if (confirmationPending) return Promise.resolve(false);
+  const returnFocus = trigger?.closest('.action-menu')?.querySelector('summary') ?? trigger;
+  const sourcePage = page();
+  const confirmButton = $('#confirm-action');
+  $('#confirm-title').textContent = title;
+  $('#confirm-message').textContent = message;
+  confirmButton.textContent = action;
+  confirmButton.classList.toggle('danger', ['Elimina', 'Rimuovi', 'Scarta'].includes(action));
+  confirmDialog.returnValue = 'cancel';
+  return new Promise(resolve => {
+    confirmationPending = true;
+    confirmDialog.addEventListener('close', () => {
+      confirmationPending = false;
+      resolve(confirmDialog.returnValue === 'confirm' && page() === sourcePage);
+      requestAnimationFrame(() => {
+        if (page() !== sourcePage || document.querySelector('dialog[open]')) return;
+        const target = returnFocus?.isConnected ? returnFocus : view.querySelector('h1');
+        if (target?.matches('h1')) target.tabIndex = -1;
+        target?.focus({ preventScroll: true });
+      });
+    }, { once: true });
+    confirmDialog.showModal();
+  });
+}
+
 function persist() {
   const snapshot = structuredClone(state);
   writes = writes.catch(() => {}).then(() => storage.write(snapshot));
@@ -1043,7 +1072,7 @@ function saveAndRender(message) {
   if (message) notify(message);
 }
 
-view.addEventListener('click', event => {
+view.addEventListener('click', async event => {
   const planOperation = event.target.closest('[data-plan-operation]');
   if (planOperation && planEditor) return submitPlanMeal(new FormData(planOperation.form), planOperation.value);
   const chartPager = event.target.closest('[data-chart-page]');
@@ -1124,7 +1153,8 @@ view.addEventListener('click', event => {
       return openDraft(draft);
     }
     case 'remove-program-slot':
-      if (!confirm('Rimuovere questa scheda dal programma settimanale?')) return;
+      if (!await confirmAction(trigger, 'Rimuovere la scheda dal programma?', 'Rimuovi',
+        'La scheda resterà disponibile tra le schede salvate.')) return;
       remove(state.workoutProgram, key);
       return saveAndRender('Scheda rimossa dal programma.');
     case 'duplicate': return saved && openDraft(draftFrom(saved));
@@ -1143,18 +1173,23 @@ view.addEventListener('click', event => {
       workoutEditor = '';
       return render();
     case 'discard':
-      if (!confirm('Scartare questa bozza?')) return;
+      if (!await confirmAction(trigger, 'Scartare la bozza?', 'Scarta',
+        'I dati inseriti nella sessione in corso verranno scartati.')) return;
       state.draft = null;
       workoutEditor = '';
       return saveAndRender('Bozza scartata.');
     case 'delete-workout':
-    case 'delete-routine':
-      if (!confirm(action === 'delete-routine' && state.workoutProgram.some(row => row.routineId === key) ?
-        'Eliminare la scheda e rimuoverla dal programma settimanale?' : 'Eliminare questa voce?')) return;
+    case 'delete-routine': {
       if (state.draft?.id === key) return notify('La sessione è aperta in una bozza.');
+      const isRoutine = action === 'delete-routine';
+      const scheduled = isRoutine && state.workoutProgram.some(row => row.routineId === key);
+      if (!await confirmAction(trigger, isRoutine ? 'Eliminare la scheda?' : 'Eliminare l’allenamento?', 'Elimina',
+        scheduled ? 'La scheda verrà rimossa anche dal programma settimanale.' :
+          isRoutine ? 'La scheda verrà rimossa dalle schede salvate.' : 'La sessione verrà rimossa dallo storico e dai grafici.')) return;
       remove(action === 'delete-workout' ? state.workouts : state.routines, key);
       if (action === 'delete-routine') state.workoutProgram = state.workoutProgram.filter(slot => slot.routineId !== key);
       return saveAndRender('Voce eliminata.');
+    }
     case 'workout-clock':
       if (item.started === null) item.started = Date.now();
       else {
@@ -1195,7 +1230,8 @@ view.addEventListener('click', event => {
       weightEdit = '';
       return render();
     case 'delete-weight':
-      if (!confirm('Eliminare la pesata?')) return;
+      if (!await confirmAction(trigger, 'Eliminare la pesata?', 'Elimina',
+        'La pesata verrà rimossa dallo storico e dal grafico del peso.')) return;
       remove(state.weights, key);
       if (weightEdit === key) weightEdit = '';
       return saveAndRender('Pesata eliminata.');
@@ -1244,7 +1280,8 @@ view.addEventListener('click', event => {
     case 'remove-plan-meal': {
       const date = chosenPlanDate();
       const row = planRows(date).find(candidate => candidate.slot.id === key);
-      if (!row || !confirm('Rimuovere il pasto dal piano a partire dalla data indicata?')) return;
+      if (!row || !await confirmAction(trigger, 'Rimuovere il pasto dal piano?', 'Rimuovi',
+        `Il pasto verrà rimosso dal piano a partire dal ${dateLabel(date)}. I pasti già registrati resteranno nel diario.`)) return;
       setRecurringMeal(row.slot, date, null, row.order);
       planEditor = null;
       return saveAndRender('Pasto rimosso dal piano settimanale.');
@@ -1258,7 +1295,8 @@ view.addEventListener('click', event => {
     case 'edit-meal': return editMeal(key);
     case 'close-meal': return editMeal('');
     case 'delete-meal':
-      if (!confirm('Eliminare il pasto e i suoi alimenti?')) return;
+      if (!await confirmAction(trigger, 'Eliminare il pasto?', 'Elimina',
+        'Il pasto e i suoi alimenti verranno rimossi dal diario giornaliero.')) return;
       remove(nutritionEntry().meals, key);
       if (mealEdit === key) mealEdit = foodEdit = '';
       return saveAndRender('Pasto eliminato.');
@@ -1273,7 +1311,8 @@ view.addEventListener('click', event => {
       foodEdit = '';
       return render();
     case 'delete-food':
-      if (!confirm('Eliminare l’alimento?')) return;
+      if (!await confirmAction(trigger, 'Eliminare l’alimento?', 'Elimina',
+        'L’alimento verrà rimosso dal pasto.')) return;
       remove(findMeal().items, key);
       if (foodEdit === key) foodEdit = '';
       return saveAndRender('Alimento eliminato.');
@@ -1281,7 +1320,8 @@ view.addEventListener('click', event => {
       state.favorites.push(copyMeal(findMeal()));
       return saveAndRender('Pasto salvato nei preferiti.');
     case 'delete-favorite':
-      if (!confirm('Eliminare il preferito?')) return;
+      if (!await confirmAction(trigger, 'Eliminare il preferito?', 'Elimina',
+        'La voce verrà rimossa dai preferiti e dalle ricette salvate.')) return;
       remove(state.favorites, key);
       return saveAndRender('Preferito eliminato.');
     case 'export-json':
@@ -1469,7 +1509,8 @@ view.addEventListener('submit', async event => {
   if (form.id === 'weight-form') {
     const date = value('date');
     const existing = state.weights.find(row => row.date === date && row.id !== weightEdit);
-    if (existing && !confirm('Sostituire la pesata di questa data?')) return;
+    if (existing && !await confirmAction(event.submitter ?? form.querySelector('button[type="submit"]'),
+      'Sostituire la pesata?', 'Sostituisci', `La pesata del ${dateLabel(date)} verrà aggiornata con il nuovo valore.`)) return;
     if (existing) remove(state.weights, existing.id);
     if (weightEdit) remove(state.weights, weightEdit);
     state.weights.push({ id: weightEdit || id(), date, kg: Number(value('kg')) });
@@ -1511,7 +1552,8 @@ view.addEventListener('submit', async event => {
   if (form.id === 'import-form') {
     try {
       const backup = validateBackup(JSON.parse(await value('backup').text()));
-      if (!confirm('Sostituire tutti i dati con il contenuto del backup?')) return;
+      if (!form.isConnected || !await confirmAction(event.submitter ?? form.querySelector('button[type="submit"]'),
+        'Ripristinare il backup?', 'Ripristina backup', 'I dati di questo browser verranno sostituiti con quelli del file selezionato.')) return;
       await writes.catch(() => {});
       await storage.write(backup);
       state = backup;
@@ -1639,6 +1681,7 @@ standalone.addEventListener('change', refreshInstallCard);
 
 window.addEventListener('hashchange', () => {
   if (!ready) return;
+  if (confirmDialog.open) confirmDialog.close('cancel');
   fileImport = null;
   render();
   window.scrollTo(0, 0);

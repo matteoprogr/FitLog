@@ -29,6 +29,14 @@
     <div id="view"></div>
     <p id="status" role="status" class="status"></p>
   </main>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-message"></p>
+    <form method="dialog" class="actions">
+      <button type="submit" class="secondary" value="cancel" autofocus>Annulla</button>
+      <button type="submit" value="confirm" id="confirm-action"></button>
+    </form>
+  </dialog>
   <dialog id="timer-dialog">
     <form method="dialog" class="dialog-close"><button type="submit" class="secondary" aria-label="Chiudi">×</button></form>
     <h2>Timer</h2>

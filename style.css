@@ -75,7 +75,14 @@ textarea { resize: vertical; }
 .workout-details.with-menu { padding-inline-end: 1.2rem; }
 .workout-details > .fields:first-child { padding-inline-end: 3.3rem; }
 .workout-footer { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
-.workout-footer > button { margin: 0; padding-inline: .5rem; text-align: center; overflow-wrap: anywhere; }
+.workout-footer > button {
+  margin: 0;
+  min-height: 2.75rem;
+  padding-inline: .35rem;
+  font-size: clamp(.75rem, 3.9vw, 1rem);
+  text-align: center;
+  white-space: nowrap;
+}
 .action-menu { position: relative; }
 .action-menu summary { list-style: none; display: grid; place-items: center; min-width: 2.75rem; min-height: 2.75rem; border-radius: .75rem; background: var(--mint); font-weight: 800; letter-spacing: .12em; }
 .action-menu summary::-webkit-details-marker { display: none; }

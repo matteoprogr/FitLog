@@ -93,6 +93,7 @@ textarea { resize: vertical; }
 .chart-frame { container-type: inline-size; }
 .chart { width: 100%; height: auto; max-height: 24rem; display: block; }
 .chart-axis { fill: var(--ink); font-size: 19px; font-variant-numeric: tabular-nums; }
+.chart-axis-secondary { fill: #a34a24; color: #a34a24; }
 @container (max-width: 520px) {
   .chart-axis { font-size: 24px; }
 }

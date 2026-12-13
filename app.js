@@ -124,6 +124,7 @@ const graphFilters = {
   training: { mode: 'week', custom: customRange() }
 };
 let showWeightAverage = false;
+let showWeightCalories = false;
 const historyPages = { workout: 0, weight: 0 };
 const chartData = new Map();
 let historyType = '';
@@ -369,15 +370,10 @@ function openDraft(item) {
   else location.hash = 'allenamenti';
 }
 
-function chart(key, series, unit, range, { bySession = false, integerTicks = false } = {}) {
-  const values = series.flatMap(line => line.points).sort((a, b) => a.date.localeCompare(b.date));
-  if (!values.length) return empty('Nessun dato per questa vista.');
-  const firstDate = bySession ? values[0].date : range.start;
-  const lastDate = bySession ? values.at(-1).date : range.end;
-  const start = parseDay(firstDate).getTime();
-  const end = parseDay(lastDate).getTime();
-  const max = values.reduce((highest, point) => Math.max(highest, point.value), -Infinity);
-  const min = values.reduce((lowest, point) => Math.min(lowest, point.value), Infinity);
+function chartAxis(points, unit, integerTicks, top) {
+  if (!points.length) return null;
+  const max = points.reduce((highest, point) => Math.max(highest, point.value), -Infinity);
+  const min = points.reduce((lowest, point) => Math.min(lowest, point.value), Infinity);
   const paddedLow = unit === 'kg' ? min - Math.max((max - min) * .1, .2) : 0;
   const paddedHigh = max + Math.max((max - paddedLow) * .12, unit === 'kg' ? .2 : 1);
   const low = integerTicks ? Math.max(0, Math.floor(paddedLow)) : paddedLow;
@@ -387,40 +383,77 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
     const value = low + index * step;
     return { value, label: fmt.format(value) };
   });
-  const left = Math.max(106, Math.min(196, Math.max(...ticks.map(tick => tick.label.length)) * 16 + 14));
-  const right = 612;
+  const margin = Math.min(196, Math.max(...ticks.map(tick => tick.label.length)) * 16 + 14);
+  return { ticks, margin, y: value => 296 - (296 - top) * (value - low) / (high - low) };
+}
+
+function chart(key, series, unit, range, { bySession = false, integerTicks = false, secondaryUnit } = {}) {
+  const values = series.flatMap(line => line.points).sort((a, b) => a.date.localeCompare(b.date));
+  if (!values.length) return empty('Nessun dato per questa vista.');
+  const firstDate = bySession ? values[0].date : range.start;
+  const lastDate = bySession ? values.at(-1).date : range.end;
+  const start = parseDay(firstDate).getTime();
+  const end = parseDay(lastDate).getTime();
+  const secondaryPoints = series.filter(line => line.secondary).flatMap(line => line.points);
+  const top = secondaryPoints.length ? 60 : 35;
+  const primary = chartAxis(series.filter(line => !line.secondary).flatMap(line => line.points), unit, integerTicks, top);
+  const secondary = chartAxis(secondaryPoints, secondaryUnit, true, top);
+  const left = Math.max(106, primary?.margin ?? 0);
+  const right = secondary ? 640 - Math.max(90, secondary.margin) : 612;
   const middle = (left + right) / 2;
   const x = (date, index) => {
     if (bySession) return values.length === 1 ? middle : left + (right - left) * index / (values.length - 1);
     return start === end ? middle : left + (right - left) * (parseDay(date).getTime() - start) / (end - start);
   };
   const pointLabel = point => dateRangeLabel(point.date, point.end ?? point.date) + (point.name ? ' · ' + point.name : '');
-  const pointDetail = (line, point) => `${pointLabel(point)} · ${line.name} · ${fmt.format(point.value)} ${unit}` +
-    (point.sessions ? ` · ${point.sessions} ${point.sessions === 1 ? 'sessione' : 'sessioni'}` : '');
+  const lineUnit = line => line.secondary ? secondaryUnit : unit;
+  const pointDetail = (line, point) => `${pointLabel(point)} · ${line.name} · ${fmt.format(point.value)} ${lineUnit(line)}` +
+    (point.sessions ? ` · ${point.sessions} ${point.sessions === 1 ? 'sessione' : 'sessioni'}` : '') +
+    (point.partial ? ' · Totale parziale' : '');
   const rows = series.flatMap(line => line.points.map(point => ({ date: point.date, label: pointDetail(line, point) })));
   chartData.set(key, rows.sort((a, b) => a.date.localeCompare(b.date)).map(row => row.label));
-  const y = value => 296 - 261 * (value - low) / (high - low);
   const colors = ['#245c4e', '#90509a', '#a34a24'];
+  const colorFor = (line, index) => line.secondary ? colors[2] : colors[index % colors.length];
+  const grid = primary ?? secondary;
   return `<div class="chart-frame">
-    <svg class="chart" viewBox="0 0 640 350" role="group" aria-label="Grafico in ${esc(unit)}">
-    ${ticks.map(({ value, label }) => `<line x1="${left}" x2="${right}" y1="${y(value)}" y2="${y(value)}" stroke="#dce5da"/>
-        <text class="chart-axis" x="${left - 10}" y="${y(value)}" dominant-baseline="middle" text-anchor="end">${label}</text>`).join('')}
+    <svg class="chart" viewBox="0 0 640 350" role="group" aria-label="Grafico in ${esc(unit)}${secondary ? ' e ' + esc(secondaryUnit) : ''}">
+    ${grid.ticks.map(({ value }) => `<line x1="${left}" x2="${right}" y1="${grid.y(value)}" y2="${grid.y(value)}" stroke="#dce5da"/>`).join('')}
+    ${primary?.ticks.map(({ value, label }) =>
+      `<text class="chart-axis" x="${left - 10}" y="${primary.y(value)}" dominant-baseline="middle" text-anchor="end">${label}</text>`).join('') ?? ''}
+    ${secondary ? `<text class="chart-axis" x="${left - 10}" y="27" dominant-baseline="middle" text-anchor="end">${esc(unit)}</text>
+      <text class="chart-axis chart-axis-secondary" x="${right + 10}" y="27" dominant-baseline="middle">${esc(secondaryUnit)}</text>
+      ${secondary.ticks.map(({ value, label }) =>
+        `<text class="chart-axis chart-axis-secondary" x="${right + 10}" y="${secondary.y(value)}" dominant-baseline="middle">${label}</text>`).join('')}` : ''}
     ${series.map((line, index) => {
-      const color = colors[index % colors.length];
+      if (!line.points.length) return '';
+      const { y } = line.secondary ? secondary : primary;
+      const color = colorFor(line, index);
       return `<polyline points="${line.points.map((point, position) => `${x(point.date, position)},${y(point.value)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="3"/>
         ${line.points.map((point, position) => {
           const label = esc(pointDetail(line, point));
           return `<g class="chart-point" transform="translate(${x(point.date, position)} ${y(point.value)})" role="button"
             tabindex="0" aria-expanded="false" aria-label="${label}" data-point="${label}">
             <circle class="point-hit" r="15" fill="transparent"/>
-            <circle class="point-dot" r="4" fill="${color}"><title>${label}</title></circle></g>`;
+            <circle class="point-dot" ${point.partial ? `r="5" fill="#fffefa" stroke="${color}" stroke-width="2"` : `r="4" fill="${color}"`}><title>${label}</title></circle></g>`;
         }).join('')}`;
     }).join('')}
-    <text class="chart-axis" x="${left}" y="337">${dateLabel(firstDate)}</text>
-    ${firstDate !== lastDate ? `<text class="chart-axis" x="${right}" y="337" text-anchor="end">${dateLabel(lastDate)}</text>` : ''}
+    <text class="chart-axis" x="${secondary ? 12 : left}" y="337">${dateLabel(firstDate)}</text>
+    ${firstDate !== lastDate ? `<text class="chart-axis" x="${secondary ? 628 : right}" y="337" text-anchor="end">${dateLabel(lastDate)}</text>` : ''}
     </svg><div class="point-label" role="status" hidden></div></div>
-    <ul class="chart-values">${series.map((line, index) => `<li><span style="color:${colors[index % colors.length]}" aria-hidden="true">●</span> ${esc(line.name)} (${esc(unit)})</li>`).join('')}</ul>
+    <ul class="chart-values">${series.map((line, index) => `<li><span style="color:${colorFor(line, index)}" aria-hidden="true">●</span> ${esc(line.name)} (${esc(lineUnit(line))})</li>`).join('')}
+    ${values.some(point => point.partial) ? '<li><span class="chart-axis-secondary" aria-hidden="true">○</span> Totale parziale</li>' : ''}</ul>
     <details><summary>Dati del grafico</summary><div data-chart-data>${chartDataPage(key)}</div></details>`;
+}
+
+function caloriePoints(range) {
+  return state.foods.filter(entry => inRange(entry.date, range)).sort((a, b) => a.date.localeCompare(b.date))
+    .flatMap(entry => {
+      if (entry.manual !== null) return [{ date: entry.date, value: entry.manual }];
+      if (!entry.meals.some(hasMealCalories)) return [];
+      const plan = mealsForDate(state.mealPlan, entry.date, entry);
+      const partial = plan.some(row => !row.logged && !row.skipped) || entry.meals.some(meal => !hasCompleteMealCalories(meal));
+      return [{ date: entry.date, value: foodTotal(entry), partial }];
+    });
 }
 
 function weights() {
@@ -432,6 +465,8 @@ function weights() {
   const average = showWeightAverage ? averageWeight(points, range) : [];
   const averageName = `Media mobile a ${range.days} ${range.days === 1 ? 'giorno' : 'giorni'}`;
   if (average.length) series.push({ name: averageName, points: average });
+  const calories = showWeightCalories ? caloriePoints(range) : [];
+  if (calories.length) series.push({ name: 'Calorie assunte', points: calories, secondary: true });
   return `${intro('Peso corporeo')}<div class="stack">
     <form class="card" id="weight-form"><h2>${edited ? 'Modifica pesata' : 'Aggiungi pesata'}</h2><div class="fields">
     ${required(field('Data', 'date', edited?.date ?? day(), 'type="date"'))}${required(numeric('Peso (kg)', 'kg', edited?.kg, .1, 'any'))}
@@ -439,7 +474,9 @@ function weights() {
     <section class="card"><h2>Andamento</h2>${periodControls('weight')}
       <label class="inline"><input type="checkbox" id="show-average" ${showWeightAverage ? 'checked' : ''}> ${averageName}</label>
       ${showWeightAverage && !average.length ? empty('Servono almeno due pesate nella finestra di calcolo.') : ''}
-      <div id="weight-chart">${chart('weight', series, 'kg', range)}</div></section>
+      <label class="inline"><input type="checkbox" id="show-calories" ${showWeightCalories ? 'checked' : ''}> Mostra calorie assunte</label>
+      ${showWeightCalories && !calories.length ? empty('Nessuna caloria registrata nel periodo scelto.') : ''}
+      <div id="weight-chart">${chart('weight', series, 'kg', range, { secondaryUnit: 'kcal' })}</div></section>
     <section class="card"><h2>Storico pesate</h2>${historyList(sorted.reverse(), 'weight', row =>
       `<div class="entry row with-menu"><span><strong>${fmt.format(row.kg)} kg</strong> · ${dateLabel(row.date)}</span>
       ${actionMenu('pesata', button('Modifica', 'edit-weight', row.id), button('Elimina', 'delete-weight', row.id, 'danger'))}</div>`, 'Nessuna pesata ancora.')}</section></div>`;
@@ -796,13 +833,15 @@ function info() {
   const sections = [
     ['oggi', 'Oggi', 'Consulta le ultime attività, l’ultima pesata e le calorie registrate oggi. Se hai una sessione in corso, puoi riprenderla da qui.'],
     ['allenamenti', 'Allenamenti', 'Nel Programma settimanale assegna le schede ai giorni, copiale in altri giorni o avvia la sessione prevista. Puoi anche registrare un allenamento passato. Le serie con dati contano al salvataggio.'],
-    ['peso', 'Peso', 'Inserisci data e peso. Scegli il periodo del grafico e tocca un punto per leggere la pesata. La media mobile facoltativa usa una finestra di calcolo legata al periodo selezionato.'],
+    ['peso', 'Peso', 'Inserisci data e peso. Scegli il periodo del grafico e tocca un punto per leggere la pesata.',
+      'La media mobile attenua le oscillazioni quotidiane e aiuta a leggere la tendenza del peso. Con una finestra di 7 giorni, per ogni pesata FitLog calcola la media delle misure di quel giorno e dei sei precedenti. La durata della finestra segue il periodo selezionato.',
+      'Per esempio, se negli ultimi sette giorni hai registrato 74,0 kg, 74,6 kg e 74,3 kg, la media è 74,3 kg. I giorni senza pesata restano fuori dal calcolo. A ogni nuova pesata la finestra avanza e le misure troppo vecchie escono dalla media.'],
     ['alimentazione', 'Alimentazione', 'Imposta i pasti nel Piano settimanale e copiali in uno o più giorni. Nel Diario giornaliero puoi confermare un pasto o tutta la giornata, saltare un pasto o modificare quello previsto solo per la data scelta oppure da quella data in poi.'],
     ['progressi', 'Progressi', 'Scegli le date da mostrare, poi la misura e il raggruppamento. Tocca un punto per leggerne i dati. Per i circuiti, 3 giri con 10 piegamenti e 15 squat per giro fanno 75 ripetizioni. Usa «Un giro da ripetere» se registri il contenuto di un solo giro.'],
     ['dati', 'Dati', 'Il diario è salvato in questo browser. Esporta un backup JSON per ripristinarlo o spostarlo su un altro dispositivo. Il ripristino sostituisce i dati presenti. Il CSV serve per consultare i dati in un foglio di calcolo. Dopo il primo caricamento l’app può funzionare offline.']
   ];
-  return `${intro('Info', 'Come usare il diario FitLog.')}<div class="grid">${installCard()}${sections.map(([key, title, description]) =>
-    `<section class="card"><h2>${title}</h2><p>${description}</p>${link('Apri ' + title, key, 'secondary')}</section>`).join('')}</div>${importHelp()}`;
+  return `${intro('Info', 'Come usare il diario FitLog.')}<div class="grid">${installCard()}${sections.map(([key, title, ...paragraphs]) =>
+    `<section class="card"><h2>${title}</h2>${paragraphs.map(text => `<p>${text}</p>`).join('')}${link('Apri ' + title, key, 'secondary')}</section>`).join('')}</div>${importHelp()}`;
 }
 
 function download(filename, contents, type) {
@@ -1439,6 +1478,11 @@ view.addEventListener('change', ({ target }) => {
     showWeightAverage = target.checked;
     render();
     $('#show-average').focus();
+  }
+  if (target.id === 'show-calories') {
+    showWeightCalories = target.checked;
+    render();
+    $('#show-calories').focus();
   }
   if (target.dataset.graphPeriod) {
     const key = target.dataset.graphPeriod;

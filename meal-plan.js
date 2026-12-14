@@ -21,6 +21,26 @@ export function setRecurringMeal(slot, date, meal, order) {
   }
 }
 
+export function clearMealPlanFrom(plan, diary, date) {
+  const slots = new Set(plan.map(slot => slot.id));
+  let changed = false;
+  for (const slot of plan) {
+    const active = plannedVersion(slot, date);
+    if (!active?.meal && !slot.versions.some(version => version.date > date && version.meal)) continue;
+    setRecurringMeal(slot, date, null, active?.order ?? 0);
+    changed = true;
+  }
+  for (const entry of diary) {
+    if (entry.date < date || !entry.planOverrides?.length) continue;
+    const kept = entry.planOverrides.filter(item => !slots.has(item.id));
+    if (kept.length !== entry.planOverrides.length) {
+      entry.planOverrides = kept;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 export function mealsForDate(plan, date, diary) {
   return plan.filter(slot => slot.weekday === weekday(date)).flatMap(slot => {
     const version = plannedVersion(slot, date);

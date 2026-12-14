@@ -112,6 +112,11 @@ textarea { resize: vertical; }
 .copy-day > form { margin-top: .65rem; }
 .copy-day fieldset { margin: 0; padding: .65rem; border: 1px solid var(--line); border-radius: .65rem; }
 .copy-day .weekday-picker { gap: .45rem .9rem; }
+.shopping-items { list-style: none; padding: 0; }
+.shopping-item { grid-template-columns: auto 1fr; align-items: center; gap: .75rem; min-height: 2.75rem; padding: .45rem 0; cursor: pointer; }
+.shopping-item small { display: block; font-weight: 400; }
+.shopping-item span { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.shopping-item input:checked + span strong { text-decoration: line-through; }
 .prompt-details > * + * { margin-top: .75rem; }
 .prompt-details textarea { font: .9rem/1.5 ui-monospace, monospace; }
 .import-preview-entry { padding-block: .35rem; overflow-wrap: anywhere; }

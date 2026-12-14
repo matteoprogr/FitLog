@@ -1,3 +1,5 @@
+import { PORTION_UNITS } from './shopping-list.js';
+
 export const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const dayLabels = ['Domenica', 'Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato'];
 export const WORKOUT_TYPES = ['Sala pesi', 'Circuito', 'Cardio', 'Altro'];
@@ -7,7 +9,7 @@ export const SET_KINDS = ['Normale', 'Riscaldamento', 'Drop set', 'Cedimento'];
 const mealExample = {
   version: 1, type: 'meal-plan', days: [{ day: 'monday', meals: [{
     name: 'Colazione', note: 'Yogurt e avena', kcal: null,
-    items: [{ name: 'Yogurt 150 g', kcal: 120, protein: null, carbs: null, fat: null }]
+    items: [{ name: 'Yogurt', quantity: 150, unit: 'g', kcal: 120, protein: null, carbs: null, fat: null }]
   }] }]
 };
 const workoutDetails = {
@@ -48,7 +50,9 @@ ${JSON.stringify(mealExample, null, 2)}
 
 Regole:
 - Giorni ammessi: monday, tuesday, wednesday, thursday, friday, saturday e sunday. Includi solo i giorni presenti, una volta ciascuno.
-- Includi quantità e unità nel nome dell’alimento, quando indicate. Usa note per preparazione o altre indicazioni del pasto, oppure una stringa vuota.
+- In name scrivi solo il nome dell’alimento. Mantieni le caratteristiche che distinguono il prodotto, come «riso cotto» o «latte scremato».
+- Trascrivi la porzione in quantity (numero) e unit. Usa g per grammi, kg per chilogrammi, ml per millilitri, l per litri e pz per pezzi. Per esempio, «150 g di yogurt» diventa name «Yogurt», quantity 150, unit «g». Converti le quantità solo quando l’equivalenza è esatta, per esempio 1,5 hg diventa 150 g. Mantieni crudo o cotto come indicato.
+- Per «una mela» usa quantity 1 e unit «pz». Un eventuale peso medio usato per stimare i nutrienti va nelle note. Se manca una quantità precisa o trovi una misura vaga come «quanto basta», usa null sia per quantity sia per unit e conserva la dicitura originale in note.
 - kcal indica le chilocalorie. protein, carbs e fat sono in grammi e si riferiscono alla porzione indicata.
 - Per ciascun alimento controlla separatamente kcal, carbs, fat e protein. Cerca online solo i valori mancanti. Conserva ogni valore già presente, incluso uno zero esplicito, anche se la fonte online riporta un valore diverso.
 - Per un prodotto di marca cerca prima l’etichetta nutrizionale esatta. Se manca o non riporta tutti i valori richiesti, usa una voce generica comparabile da una tabella ufficiale di composizione. Sceglila in base al tipo di alimento, alla preparazione (per esempio crudo o cotto) e alle caratteristiche rilevanti indicate nel piano, come intero, scremato o senza zuccheri aggiunti. Se trovi una corrispondenza ragionevole, preferisci la stima a null.
@@ -122,9 +126,14 @@ function readMeal(value, path) {
   return {
     name, note: text(meal.note, `${label} → note`), kcal: number(meal.kcal, `${label} → kcal`),
     items: list(meal.items, `${label} → Alimenti`, (value, field) => {
-      const item = object(value, field, ['name', 'kcal', 'protein', 'carbs', 'fat']);
+      const item = object(value, field, ['name', 'quantity', 'unit', 'kcal', 'protein', 'carbs', 'fat']);
+      const hasPortion = Object.hasOwn(item, 'quantity') || Object.hasOwn(item, 'unit');
+      const quantity = number(item.quantity, `${field} → quantity`);
+      const unit = item.unit == null ? null : choose(item.unit, `${field} → unit`, PORTION_UNITS);
+      if ((quantity === null) !== (unit === null)) fail(field, 'compila quantity e unit insieme, oppure usa null per entrambi');
       return {
         name: text(item.name, `${field} → name`, true),
+        ...(hasPortion ? { quantity, unit } : {}),
         kcal: number(item.kcal, `${field} → kcal`), protein: number(item.protein, `${field} → protein`),
         carbs: number(item.carbs, `${field} → carbs`), fat: number(item.fat, `${field} → fat`)
       };

@@ -1,7 +1,8 @@
 import { initialState, openStorage, validateBackup } from './storage.js';
 import { clock, elapsed, setupTimer } from './timer.js';
-import { mealsForDate, plannedVersion, setDailyOverride, setDailySkip, setPlannedVersion, setRecurringMeal, weekday } from './meal-plan.js';
+import { clearMealPlanFrom, mealsForDate, plannedVersion, setDailyOverride, setDailySkip, setPlannedVersion, setRecurringMeal, weekday } from './meal-plan.js';
 import { DAYS, SET_KINDS, WORKOUT_TYPES, importFormats, parseImport, workoutProgramExample } from './imports.js';
+import { PORTION_UNITS, manualItemsForWeek, shoppingResolutionsForWeek, shoppingRows } from './shopping-list.js';
 
 const $ = selector => document.querySelector(selector);
 const view = $('#view');
@@ -72,6 +73,16 @@ const field = (label, name, value = '', attributes = '') =>
 const numeric = (label, name, value, min = 0, step = 'any', max = '') =>
   field(label, name, value, `type="number" min="${min}" step="${step}" ${max === '' ? '' : `max="${max}"`}`);
 const required = html => html.replace('<input ', '<input required ');
+const foodLabel = item => item.quantity == null ? item.name : `${item.name} · ${fmt.format(item.quantity)} ${item.unit}`;
+const portionFields = (item, suffix = '') =>
+  `${numeric('Quantità', 'quantity' + suffix, item?.quantity)}
+  <label>Unità <select name="unit${suffix}">${options({ '': 'Scegli unità', ...choices(PORTION_UNITS) }, item?.unit ?? '')}</select></label>`;
+function readPortion(fields, suffix = '', previous) {
+  const quantity = number(fields.get('quantity' + suffix));
+  const unit = fields.get('unit' + suffix) || null;
+  return quantity === null && unit === null && previous?.quantity === undefined ? {} : { quantity, unit };
+}
+const incompletePortion = item => (item.quantity == null) !== (item.unit == null);
 const baseSet = () => ({ id: id(), load: '', reps: '', seconds: '', distance: '', rpe: '', kind: 'Normale' });
 const baseWorkout = () => ({
   id: id(), date: day(), name: '', type: types[0], note: '', rounds: 0,
@@ -114,6 +125,8 @@ let assignNewRoutine = false;
 let weightEdit = '';
 let nutritionDate = day();
 let nutritionTab = 'diary';
+let shoppingDate = null;
+let shoppingEditor = null;
 let planDay = null;
 let planEditor = null;
 let mealEdit = '';
@@ -196,7 +209,7 @@ function confirmAction(trigger, title, action, message) {
   $('#confirm-title').textContent = title;
   $('#confirm-message').textContent = message;
   confirmButton.textContent = action;
-  confirmButton.classList.toggle('danger', ['Elimina', 'Rimuovi', 'Scarta'].includes(action));
+  confirmButton.classList.toggle('danger', ['Elimina', 'Rimuovi', 'Scarta', 'Svuota piano', 'Sostituisci piano'].includes(action));
   confirmDialog.returnValue = 'cancel';
   return new Promise(resolve => {
     confirmationPending = true;
@@ -496,7 +509,9 @@ const weekDaysInOrder = [1, 2, 3, 4, 5, 6, 0];
 const weekdayDate = (reference, index) => nextDate(bucket(reference, 'week'), (index + 6) % 7);
 const planDate = index => weekdayDate(nutritionDate, index);
 const planRows = date => mealsForDate(state.mealPlan, date);
-const dailyPlanRows = () => mealsForDate(state.mealPlan, nutritionDate, nutritionEntry());
+const plannedRowsForDiary = (date, diary) => mealsForDate(state.mealPlan, date, diary).filter(row =>
+  plannedVersion(row.slot, date)?.meal || diary?.planOverrides?.some(item => item.id === row.slot.id && item.meal));
+const dailyPlanRows = () => plannedRowsForDiary(nutritionDate, nutritionEntry());
 const chosenPlanDate = () => planDate(planDay ?? weekday(nutritionDate));
 const nextMealOrder = date => planRows(date).reduce((max, row) => Math.max(max, row.order + 1), 0);
 
@@ -545,7 +560,7 @@ function workoutProgram() {
 
 function mealDescription(meal) {
   return `${meal.note ? `<p class="meal-note">${esc(meal.note)}</p>` : ''}
-    ${meal.items.length ? `<ul class="meal-items">${meal.items.map(item => `<li>${esc(item.name)}${item.kcal === null ? '' : ` · ${fmt.format(item.kcal)} kcal`}</li>`).join('')}</ul>` : ''}`;
+    ${meal.items.length ? `<ul class="meal-items">${meal.items.map(item => `<li>${esc(foodLabel(item))}${item.kcal === null ? '' : ` · ${fmt.format(item.kcal)} kcal`}</li>`).join('')}</ul>` : ''}`;
 }
 
 function plannedDay() {
@@ -581,7 +596,13 @@ function weeklyPlan() {
       ${actionMenu(meal.name, button('Modifica', 'edit-weekly-plan', slot.id),
         ...(index > 0 ? [button('Sposta su', 'plan-move-up', slot.id)] : []),
         ...(index < rows.length - 1 ? [button('Sposta giù', 'plan-move-down', slot.id)] : []),
-        button('Rimuovi dal piano', 'remove-plan-meal', slot.id, 'danger'))}</article>`).join('') + copyDayForm('meals', selected) : empty('Aggiungi il primo pasto previsto per questo giorno.')}</section>`;
+        button('Rimuovi dal piano', 'remove-plan-meal', slot.id, 'danger'))}</article>`).join('') + copyDayForm('meals', selected) : empty('Aggiungi il primo pasto previsto per questo giorno.')}
+    ${state.mealPlan.length ? `<details class="copy-day"><summary>Svuota piano</summary>
+      <form class="stack" id="clear-meal-plan">
+        ${required(field('Rimuovi i pasti dal', 'date', nutritionDate, 'type="date"'))}
+        <p>Rimuove i pasti previsti da quella data, in tutti i giorni della settimana. I pasti registrati restano nel diario.</p>
+        <div class="actions"><button type="submit" class="danger">Svuota piano</button></div>
+      </form></details>` : ''}</section>`;
 }
 
 function planSources(date) {
@@ -610,7 +631,8 @@ function planMealForm() {
       ${numeric('Stima del pasto (kcal)', 'kcal', meal.manual)}</div>
     <label>Descrizione <textarea name="note" rows="2" placeholder="Es. Yogurt con avena e frutta">${esc(meal.note)}</textarea></label>
     ${meal.items.map((item, index) => `<div class="entry with-menu">
-      <div class="fields">${required(field('Alimento e porzione', `item-name-${index}`, item.name))}
+      <div class="fields">${required(field('Alimento', `item-name-${index}`, item.name))}
+        ${portionFields(item, `-${index}`)}
         ${numeric('Energia (kcal)', `item-kcal-${index}`, item.kcal)}${numeric('Proteine (g)', `item-protein-${index}`, item.protein)}
         ${numeric('Carboidrati (g)', `item-carbs-${index}`, item.carbs)}${numeric('Grassi (g)', `item-fat-${index}`, item.fat)}</div>
       ${actionMenu('alimento ' + (index + 1), `<button type="button" class="danger" data-plan-operation value="remove-${index}">Elimina alimento</button>`)}
@@ -621,7 +643,98 @@ function planMealForm() {
   </form>`;
 }
 
+function shoppingWeek(id, create = false) {
+  const found = state.shoppingChecks.find(week => week.id === id);
+  if (found || !create) return found;
+  const week = { id, items: [], resolutions: [] };
+  state.shoppingChecks.push(week);
+  return week;
+}
+
+function removeEmptyShoppingWeek(week) {
+  if (!week.items.length && !week.resolutions?.length && !week.clearedResolutions?.length &&
+      !week.discarded?.length && !week.manualItems?.length) {
+    remove(state.shoppingChecks, week.id);
+  }
+}
+
+function stopShoppingItem(item, weekId) {
+  const source = shoppingWeek(item.sourceWeek);
+  if (item.sourceWeek === weekId) {
+    remove(source.manualItems, item.id);
+    removeEmptyShoppingWeek(source);
+  } else {
+    source.manualItems.find(row => row.id === item.id).untilWeek = weekId;
+  }
+}
+
+function shoppingList() {
+  const start = bucket(shoppingDate ?? nutritionDate, 'week');
+  const end = nextDate(start, 6);
+  const entries = Array.from({ length: 7 }, (_, index) => {
+    const date = nextDate(start, index);
+    const diary = state.foods.find(row => row.date === date);
+    return plannedRowsForDiary(date, diary).filter(row => !row.skipped)
+      .map(row => ({ date, slot: row.slot.id, meal: row.meal }));
+  }).flat();
+  const week = shoppingWeek(start);
+  const resolutions = shoppingResolutionsForWeek(state.shoppingChecks, start);
+  const manualItems = manualItemsForWeek(state.shoppingChecks, start);
+  const { measured, unmeasured } = shoppingRows(entries, resolutions, week?.discarded, manualItems);
+  const checked = new Set(week?.items ?? []);
+  const edited = shoppingEditor?.week === start ? shoppingEditor : null;
+  const quantity = ({ unit, quantity }) => {
+    if (unit === 'g' && quantity >= 1000) return `${fmt.format(quantity / 1000)} kg`;
+    if (unit === 'ml' && quantity >= 1000) return `${fmt.format(quantity / 1000)} l`;
+    if (unit === 'g' && quantity < 1) return `${fmt.format(quantity * 1000)} mg`;
+    const plural = { pezzo: 'pezzi', vasetto: 'vasetti', confezione: 'confezioni', busta: 'buste', lattina: 'lattine',
+      bottiglia: 'bottiglie', fetta: 'fette' };
+    return `${fmt.format(quantity)} ${quantity === 1 ? unit : plural[unit] ?? unit}`;
+  };
+  const item = (row, detail, actions) => `<li ${actions.length ? 'class="with-menu"' : ''} data-shopping-name="${esc(row.name)}"><label class="shopping-item">
+    <input type="checkbox" data-shopping-item="${esc(row.id)}" ${checked.has(row.id) ? 'checked' : ''}>
+    <span><strong>${esc(row.name)}</strong><small>${detail}</small></span></label>
+    ${actions.length ? actionMenu(row.name, ...actions) : ''}</li>`;
+  return `<section class="card" id="shopping-list" data-week="${start}">
+    <div class="row"><div><h2>Lista della spesa</h2><p>${dateRangeLabel(start, end)}</p></div>
+      <label>Settimana di riferimento <input type="date" id="shopping-date" value="${shoppingDate ?? nutritionDate}"></label>
+      ${button('Aggiungi voce', 'add-shopping-item', '', '')}</div>
+    ${edited ? `<form class="stack" id="shopping-resolution">
+      <h3>${edited.manual ? (edited.id ? 'Modifica voce aggiunta' : 'Aggiungi voce') : 'Specifica nome e quantità'}</h3>
+      ${edited.manual ? '' : `<p>Nome e quantità si applicano a ogni occorrenza di «${esc(edited.original)}» da questa settimana in poi.</p>`}
+      <div class="fields">${required(field('Nome', 'name', edited.name))}
+        ${portionFields(edited)}
+        ${edited.manual ? `<label>Frequenza <select name="recurrence">${options({
+          once: 'Una tantum', weekly: 'Ricorrente ogni settimana'
+        }, edited.recurring ? 'weekly' : 'once')}</select></label>` : ''}</div>
+      <div class="actions"><button type="submit">${edited.manual ? 'Salva voce' : 'Salva quantità'}</button>
+        ${button('Annulla', 'cancel-shopping-resolution')}
+        ${!edited.manual && resolutions.some(row => row.id === edited.id) ? button('Riporta da verificare da questa settimana', 'reset-shopping-resolution') : ''}</div>
+    </form>` : ''}
+    ${measured.length ? `<ul class="shopping-items">${measured.map(row => item(row, quantity(row) +
+      (row.manualIds.some(key => manualItems.find(item => item.id === key)?.recurring) ? ' · Voce ricorrente' : ''), [...row.sources.map(source => {
+      const { original } = resolutions.find(item => item.id === source);
+      return button(row.sources.length === 1 ? 'Modifica nome e quantità' : `Modifica ${esc(original)}`, 'edit-shopping-resolution', source);
+    }), ...row.manualIds.flatMap(key => {
+      const manual = manualItems.find(item => item.id === key);
+      const label = row.manualIds.length === 1 ? 'voce aggiunta' : esc(`${manual.name} · ${fmt.format(manual.quantity)} ${manual.unit}`);
+      return [button(`Modifica ${label}`, 'edit-shopping-item', key), button(`Elimina ${label}`, 'delete-shopping-item', key, 'danger')];
+    })])).join('')}</ul>` : ''}
+    ${unmeasured.length ? `<h3>Quantità da verificare</h3><ul class="shopping-items">${unmeasured.map(row =>
+      item(row, `${dateLabel(row.date)} · ${esc(row.meal)}`, [
+        button('Specifica nome e quantità', 'edit-shopping-resolution', row.source),
+        button('Elimina voce', 'discard-shopping-item', row.id, 'danger')
+      ])).join('')}</ul>` : ''}
+    ${!measured.length && !unmeasured.length ? empty('Nessuna voce da acquistare per questa settimana.') : ''}</section>`;
+}
+
 function nutrition() {
+  const tabs = `<div class="actions nutrition-tabs" role="group" aria-label="Viste alimentazione">
+    ${Object.entries({ diary: 'Diario giornaliero', plan: 'Piano settimanale', shopping: 'Lista della spesa' }).map(([tab, title]) =>
+      `<button type="button" class="secondary" data-action="nutrition-tab" data-key="${tab}"
+      aria-pressed="${tab === nutritionTab}">${title}</button>`).join('')}</div>`;
+  const heading = intro('Alimentazione') + tabs;
+  if (nutritionTab === 'shopping') return heading + shoppingList();
   const entry = nutritionEntry();
   const meal = entry?.meals.find(item => item.id === mealEdit);
   const meals = entry?.meals ?? [];
@@ -633,11 +746,7 @@ function nutrition() {
       const grams = macros.reduce((sum, item) => sum + (item[key] ?? 0), 0);
       return `<div><dt>${label}</dt><dd>${fmt.format(grams)} g</dd></div>`;
     });
-  const tabs = `<div class="actions nutrition-tabs" role="group" aria-label="Viste alimentazione">
-    ${['diary', 'plan'].map((tab, index) => `<button type="button" class="secondary" data-action="nutrition-tab" data-key="${tab}"
-      aria-pressed="${tab === nutritionTab}">${index ? 'Piano settimanale' : 'Diario giornaliero'}</button>`).join('')}</div>`;
   const dayField = `<label>${nutritionTab === 'plan' ? 'Data di riferimento' : 'Giorno'} <input type="date" id="nutrition-date" value="${nutritionDate}"></label>`;
-  const heading = intro('Alimentazione') + tabs;
   if (nutritionTab === 'plan') return `${heading}<div class="stack"><section class="card yellow">${dayField}</section>
     ${weeklyPlan()}${importPanel('meal-plan')}${planEditor ? planMealForm() : ''}</div>`;
   return `${heading}<div class="stack">
@@ -673,10 +782,11 @@ function mealForm(meal) {
     ${numeric('Stima del pasto (kcal)', 'kcal', meal.manual)}<button type="submit">Salva pasto</button></form>
     ${meal.manual !== null ? `<small>${fmt.format(sum)} kcal dagli alimenti · ${totalLabel(meal.manual, sum)}</small>
     ${button('Usa somma degli alimenti', 'clear-meal-total')}` : ''}
-    ${meal.items.map(item => `<div class="entry row with-menu"><span>${esc(item.name)}${item.kcal === null ? '' : ` · ${fmt.format(item.kcal)} kcal`}</span><div class="actions">
+    ${meal.items.map(item => `<div class="entry row with-menu"><span>${esc(foodLabel(item))}${item.kcal === null ? '' : ` · ${fmt.format(item.kcal)} kcal`}</span><div class="actions">
       ${actionMenu(item.name, button('Modifica', 'edit-food', item.id), button('Elimina', 'delete-food', item.id, 'danger'))}</div></div>`).join('')}
     <form id="food-form" class="stack"><h3>${edited ? 'Modifica alimento' : 'Aggiungi alimento'}</h3>
-      <div class="fields">${required(field('Alimento e porzione', 'name', edited?.name, 'placeholder="Es. Yogurt 150 g"'))}
+      <div class="fields">${required(field('Alimento', 'name', edited?.name, 'placeholder="Es. Yogurt"'))}
+      ${portionFields(edited)}
       ${numeric('Energia (kcal)', 'kcal', edited?.kcal)}${numeric('Proteine (g)', 'protein', edited?.protein)}
       ${numeric('Carboidrati (g)', 'carbs', edited?.carbs)}${numeric('Grassi (g)', 'fat', edited?.fat)}</div>
       <div class="actions"><button type="submit">Salva alimento</button>${edited ? button('Annulla', 'cancel-food') : ''}</div></form>
@@ -836,7 +946,9 @@ function info() {
     ['peso', 'Peso', 'Inserisci data e peso. Scegli il periodo del grafico e tocca un punto per leggere la pesata.',
       'La media mobile attenua le oscillazioni quotidiane e aiuta a leggere la tendenza del peso. Con una finestra di 7 giorni, per ogni pesata FitLog calcola la media delle misure di quel giorno e dei sei precedenti. La durata della finestra segue il periodo selezionato.',
       'Per esempio, se negli ultimi sette giorni hai registrato 74,0 kg, 74,6 kg e 74,3 kg, la media è 74,3 kg. I giorni senza pesata restano fuori dal calcolo. A ogni nuova pesata la finestra avanza e le misure troppo vecchie escono dalla media.'],
-    ['alimentazione', 'Alimentazione', 'Imposta i pasti nel Piano settimanale e copiali in uno o più giorni. Nel Diario giornaliero puoi confermare un pasto o tutta la giornata, saltare un pasto o modificare quello previsto solo per la data scelta oppure da quella data in poi.'],
+    ['alimentazione', 'Alimentazione', 'Imposta i pasti nel Piano settimanale. Durante l’importazione puoi aggiungerli al piano esistente oppure sostituirlo da una data. Usa Svuota piano per rimuovere i pasti previsti senza caricare un nuovo file.',
+      'Nel Diario giornaliero puoi confermare i pasti, saltarli o modificarli solo per il giorno scelto oppure da quella data in poi.',
+      'In Lista della spesa scegli una settimana e spunta ciò che hai acquistato. FitLog somma le quantità compatibili e mostra a parte le voci da verificare.'],
     ['progressi', 'Progressi', 'Scegli le date da mostrare, poi la misura e il raggruppamento. Tocca un punto per leggerne i dati. Per i circuiti, 3 giri con 10 piegamenti e 15 squat per giro fanno 75 ripetizioni. Usa «Un giro da ripetere» se registri il contenuto di un solo giro.'],
     ['dati', 'Dati', 'Il diario è salvato in questo browser. Esporta un backup JSON per ripristinarlo o spostarlo su un altro dispositivo. Il ripristino sostituisce i dati presenti. Il CSV serve per consultare i dati in un foglio di calcolo. Dopo il primo caricamento l’app può funzionare offline.']
   ];
@@ -858,7 +970,7 @@ function importDays(draft) {
   return draft.data.filter(entry => entry.meals.length).map(entry => {
     const index = DAYS.indexOf(entry.day);
     const date = nextDate(draft.date, (index - weekday(draft.date) + 7) % 7);
-    const used = new Set(planRows(date).map(row => normalizeName(row.meal.name)));
+    const used = new Set(draft.mode === 'replace' ? [] : planRows(date).map(row => normalizeName(row.meal.name)));
     const duplicates = [];
     for (const meal of entry.meals) {
       const name = normalizeName(meal.name);
@@ -870,7 +982,11 @@ function importDays(draft) {
 }
 
 function previewMealPlan(draft) {
-  return importDays(draft).map(({ date, index, meals, duplicates }) => `<section class="entry">
+  const groups = importDays(draft);
+  const summary = draft.mode === 'replace' ?
+    `<p class="import-warning">Dal ${dateLabel(draft.date)} il nuovo piano sostituirà quello esistente. I giorni assenti dal file resteranno vuoti e i pasti già registrati resteranno nel diario.</p>` :
+    '<p>I pasti importati verranno aggiunti a quelli già previsti.</p>';
+  return summary + groups.map(({ date, index, meals, duplicates }) => `<section class="entry">
     <h3>${weekdays[index]} · da ${dateLabel(date)}</h3>
     ${duplicates.length ? `<p class="import-warning">Pasti con nome già presente per questo giorno: ${esc(duplicates.join(', '))}. Verranno aggiunti come voci separate.</p>` : ''}
     ${meals.map(meal => `<div class="import-preview-entry"><strong>${esc(meal.name)}</strong>
@@ -879,7 +995,7 @@ function previewMealPlan(draft) {
       ${meal.items.length ? `<ul class="meal-items">${meal.items.map(item => {
         const values = [importNumber(item.kcal, 'kcal'), importNumber(item.protein, 'g proteine'),
           importNumber(item.carbs, 'g carboidrati'), importNumber(item.fat, 'g grassi')].filter(Boolean);
-        return `<li>${esc(item.name)}${values.length ? ` · ${values.join(' · ')}` : ''}</li>`;
+        return `<li>${esc(foodLabel(item))}${values.length ? ` · ${values.join(' · ')}` : ''}</li>`;
       }).join('')}</ul>` : ''}</div>`).join('')}</section>`).join('');
 }
 
@@ -933,7 +1049,10 @@ function importPanel(type) {
       <small>${esc(draft.filename)}</small></div>
       <p>Confronta l’anteprima con il documento originale prima di confermare.</p>
       <form class="stack" id="confirm-file-import">
-        ${meals ? required(field('Valido dal', 'import-date', draft.date, 'type="date"')) : ''}
+        ${meals ? `<div class="fields">${required(field('Valido dal', 'import-date', draft.date, 'type="date"'))}
+          <label>Come importare <select name="import-mode">${options({
+            append: 'Aggiungi al piano esistente', replace: 'Sostituisci il piano esistente'
+          }, draft.mode)}</select></label></div>` : ''}
         <div class="stack" id="import-preview-data">${meals ? previewMealPlan(draft) : previewWorkoutImport(draft.data)}</div>
         <div class="actions"><button type="submit">Conferma importazione</button></div>
       </form></section>` : ''}</section>`;
@@ -943,7 +1062,7 @@ function saveImportedFile(draft, date) {
   if (draft.type === 'meal-plan') {
     const groups = importDays({ ...draft, date });
     const slots = groups.flatMap(({ date, index, meals }) => {
-      const firstOrder = nextMealOrder(date);
+      const firstOrder = draft.mode === 'replace' ? 0 : nextMealOrder(date);
       return meals.map(({ name, note, kcal, items }, position) => {
         const slot = { id: id(), weekday: index, versions: [] };
         const meal = { id: id(), name, note, manual: kcal, items: items.map(item => ({ ...item, id: id() })) };
@@ -951,11 +1070,12 @@ function saveImportedFile(draft, date) {
         return slot;
       });
     });
+    if (draft.mode === 'replace') clearMealPlanFrom(state.mealPlan, state.foods, date);
     state.mealPlan = state.mealPlan.concat(slots);
     nutritionDate = groups.map(group => group.date).sort()[0];
     planDay = weekday(nutritionDate);
     fileImport = null;
-    return saveAndRender(`Piano importato. ${slots.length} ${slots.length === 1 ? 'pasto aggiunto' : 'pasti aggiunti'}.`);
+    return saveAndRender(`Piano ${draft.mode === 'replace' ? 'sostituito' : 'importato'}. ${slots.length} ${slots.length === 1 ? 'pasto aggiunto' : 'pasti aggiunti'}.`);
   }
   const imported = new Map();
   let assignments = 0;
@@ -993,7 +1113,7 @@ function exportCsv() {
     for (const meal of row.meals) {
       rows.push(['Pasto', row.date, meal.name, '', '', '', '', '', '', '', '', '', mealTotal(meal)]);
       for (const item of meal.items) {
-        rows.push(['Alimento', row.date, meal.name, '', item.name, '', '', '', '', '', '', '', item.kcal, item.protein, item.carbs, item.fat]);
+        rows.push(['Alimento', row.date, meal.name, '', foodLabel(item), '', '', '', '', '', '', '', item.kcal, item.protein, item.carbs, item.fat]);
       }
     }
   }
@@ -1010,6 +1130,7 @@ function copyMeal(source, portions = 1) {
   const scale = value => value === null ? null : value * portions;
   return { id: id(), name: portions === 1 ? source.name : `${source.name} (${fmt.format(portions)} porzioni)`, note: source.note ?? '',
     manual: scale(source.manual), items: source.items.map(item => ({ ...item, id: id(), kcal: scale(item.kcal),
+      ...(item.quantity === undefined ? {} : { quantity: scale(item.quantity) }),
       protein: scale(item.protein), carbs: scale(item.carbs), fat: scale(item.fat) })) };
 }
 function openPlanEditor(mode, date, slot, source) {
@@ -1085,6 +1206,7 @@ function submitPlanMeal(fields, operation) {
   const scope = value('scope') ?? planEditor.scope;
   const edited = { ...meal, name: clean(value('name')), note: clean(value('note')), manual: number(value('kcal')),
     items: meal.items.map((item, index) => ({ id: item.id, name: clean(value(`item-name-${index}`)), kcal: number(value(`item-kcal-${index}`)),
+      ...readPortion(fields, `-${index}`, item),
       protein: number(value(`item-protein-${index}`)), carbs: number(value(`item-carbs-${index}`)), fat: number(value(`item-fat-${index}`)) })) };
   if (operation === 'copy') {
     const source = planSources(date).find(([key]) => key === value('source'));
@@ -1096,6 +1218,7 @@ function submitPlanMeal(fields, operation) {
     planEditor.meal = edited;
   } else {
     if (!edited.name || edited.items.some(item => !item.name)) return notify('Compila il nome del pasto e degli alimenti.');
+    if (edited.items.some(incompletePortion)) return notify('Compila quantità e unità insieme per ogni alimento.');
     if (mode === 'daily') {
       const diary = ensureNutrition();
       const logged = diary.meals.find(item => item.planSlot === slot.id);
@@ -1180,7 +1303,7 @@ view.addEventListener('click', async event => {
   const item = activeWorkout();
   switch (action) {
     case 'open-file-import':
-      fileImport = { type: key, date: key === 'meal-plan' ? nutritionDate : day(), data: null, error: '' };
+      fileImport = { type: key, date: key === 'meal-plan' ? nutritionDate : day(), mode: 'append', data: null, error: '' };
       planEditor = null;
       render();
       return $('#file-import input[type="file"]')?.focus();
@@ -1310,10 +1433,60 @@ view.addEventListener('click', async event => {
       return saveAndRender();
     case 'nutrition-tab':
       nutritionTab = key;
+      shoppingEditor = null;
       fileImport = null;
       planEditor = null;
       mealEdit = foodEdit = '';
       return render();
+    case 'edit-shopping-resolution': {
+      const week = trigger.closest('[data-week]').dataset.week;
+      const previous = shoppingResolutionsForWeek(state.shoppingChecks, week).find(item => item.id === key);
+      const original = trigger.closest('[data-shopping-name]').dataset.shoppingName;
+      shoppingEditor = { id: key, original, name: original, ...previous, week };
+      render();
+      return $('#shopping-resolution [name="name"]')?.focus();
+    }
+    case 'add-shopping-item':
+    case 'edit-shopping-item': {
+      const week = trigger.closest('[data-week]').dataset.week;
+      const previous = manualItemsForWeek(state.shoppingChecks, week).find(item => item.id === key);
+      if (action === 'edit-shopping-item' && !previous) return;
+      shoppingEditor = { ...previous, week, manual: true };
+      render();
+      return $('#shopping-resolution [name="name"]')?.focus();
+    }
+    case 'delete-shopping-item': {
+      const week = trigger.closest('[data-week]').dataset.week;
+      const item = manualItemsForWeek(state.shoppingChecks, week).find(item => item.id === key);
+      if (!item) return;
+      if (!await confirmAction(trigger, 'Eliminare la voce aggiunta?', 'Elimina',
+        item.recurring ? 'La voce ricorrente verrà rimossa da questa settimana in poi.' :
+          'La quantità aggiunta a mano verrà rimossa dalla lista di questa settimana.')) return;
+      stopShoppingItem(item, week);
+      shoppingEditor = null;
+      return saveAndRender('Voce aggiunta rimossa.');
+    }
+    case 'cancel-shopping-resolution':
+      shoppingEditor = null;
+      return render();
+    case 'discard-shopping-item': {
+      const weekId = trigger.closest('[data-week]').dataset.week;
+      if (!await confirmAction(trigger, 'Eliminare la voce dalla lista?', 'Elimina',
+        'La voce verrà rimossa dalla lista della spesa di questa settimana. Il piano alimentare resterà disponibile.')) return;
+      const week = shoppingWeek(weekId, true);
+      week.discarded ??= [];
+      if (!week.discarded.includes(key)) week.discarded.push(key);
+      week.items = week.items.filter(item => item !== key);
+      shoppingEditor = null;
+      return saveAndRender('Voce rimossa dalla lista della spesa.');
+    }
+    case 'reset-shopping-resolution': {
+      const week = shoppingWeek(shoppingEditor.week, true);
+      if (week.resolutions) remove(week.resolutions, shoppingEditor.id);
+      week.clearedResolutions = [...new Set([...(week.clearedResolutions ?? []), shoppingEditor.id])];
+      shoppingEditor = null;
+      return saveAndRender('Voce da verificare da questa settimana in poi.');
+    }
     case 'pick-plan-day':
       planDay = Number(key);
       planEditor = null;
@@ -1434,8 +1607,31 @@ view.addEventListener('input', ({ target }) => {
 });
 
 view.addEventListener('change', ({ target }) => {
-  if (target.name === 'import-date' && fileImport?.type === 'meal-plan' && fileImport.data && target.value) {
-    fileImport.date = target.value;
+  if (target.id === 'shopping-date' && target.value) {
+    shoppingDate = target.value;
+    shoppingEditor = null;
+    render();
+    $('#shopping-date')?.focus();
+    return;
+  }
+  if (target.dataset.shoppingItem) {
+    if (!writable) {
+      target.checked = !target.checked;
+      return notify('Archiviazione locale non disponibile.');
+    }
+    const id = target.closest('[data-week]').dataset.week;
+    const week = shoppingWeek(id, true);
+    const items = new Set(week.items);
+    if (target.checked) items.add(target.dataset.shoppingItem);
+    else items.delete(target.dataset.shoppingItem);
+    week.items = [...items];
+    removeEmptyShoppingWeek(week);
+    persist();
+    return;
+  }
+  if (['import-date', 'import-mode'].includes(target.name) && fileImport?.type === 'meal-plan' && fileImport.data && target.value) {
+    if (target.name === 'import-date') fileImport.date = target.value;
+    else fileImport.mode = target.value;
     $('#import-preview-data').innerHTML = previewMealPlan(fileImport);
     return;
   }
@@ -1513,6 +1709,36 @@ view.addEventListener('submit', async event => {
     return;
   }
   if (!writable) return notify('Archiviazione locale non disponibile.');
+  if (form.id === 'shopping-resolution' && shoppingEditor) {
+    const name = clean(value('name'));
+    const { quantity, unit } = readPortion(fields);
+    if (!name || !Number.isFinite(quantity) || quantity <= 0 || !PORTION_UNITS.includes(unit)) {
+      return notify('Inserisci un nome, una quantità positiva e un’unità.');
+    }
+    if (shoppingEditor.manual) {
+      const { id: manualId, week: weekId, sourceWeek, untilWeek } = shoppingEditor;
+      const recurring = value('recurrence') === 'weekly';
+      const updated = { name, quantity, unit, recurring, untilWeek: recurring ? untilWeek : undefined };
+      const week = shoppingWeek(weekId, true);
+      week.manualItems ??= [];
+      if (manualId && sourceWeek === weekId) {
+        Object.assign(week.manualItems.find(item => item.id === manualId), updated);
+      } else {
+        if (manualId) stopShoppingItem(shoppingEditor, weekId);
+        week.manualItems.push({ id: id(), ...updated });
+      }
+      shoppingEditor = null;
+      return saveAndRender(manualId ? 'Voce aggiornata.' : 'Voce aggiunta alla lista.');
+    }
+    const week = shoppingWeek(shoppingEditor.week, true);
+    week.resolutions ??= [];
+    const { id: resolutionId, original } = shoppingEditor;
+    remove(week.resolutions, resolutionId);
+    if (week.clearedResolutions) week.clearedResolutions = week.clearedResolutions.filter(id => id !== resolutionId);
+    week.resolutions.push({ id: resolutionId, original, name, quantity, unit });
+    shoppingEditor = null;
+    return saveAndRender('Quantità aggiornata da questa settimana in poi.');
+  }
   if (form.id === 'read-import-file' && fileImport) {
     const draft = fileImport;
     if (draft.reading) return;
@@ -1539,7 +1765,29 @@ view.addEventListener('submit', async event => {
     return;
   }
   if (form.id === 'confirm-file-import' && fileImport?.data && !fileImport.reading) {
-    return saveImportedFile(fileImport, value('import-date'));
+    const draft = fileImport;
+    const date = value('import-date');
+    const mode = value('import-mode') === 'replace' ? 'replace' : 'append';
+    if (draft.type === 'meal-plan' && mode === 'replace') {
+      if (!await confirmAction(event.submitter ?? form.querySelector('button[type="submit"]'),
+        'Sostituire il piano alimentare?', 'Sostituisci piano',
+        `Il nuovo piano sostituirà quello esistente dal ${dateLabel(date)}. I pasti registrati resteranno nel diario.`)) return;
+      if (fileImport !== draft || !form.isConnected) return;
+    }
+    return saveImportedFile({ ...draft, mode }, date);
+  }
+  if (form.id === 'clear-meal-plan') {
+    const date = value('date');
+    if (!await confirmAction(event.submitter ?? form.querySelector('button[type="submit"]'),
+      'Svuotare il piano alimentare?', 'Svuota piano',
+      `I pasti previsti dal ${dateLabel(date)} verranno rimossi. I pasti registrati resteranno nel diario.`)) return;
+    if (!form.isConnected) return;
+    if (!clearMealPlanFrom(state.mealPlan, state.foods, date)) return notify('Nessun pasto previsto da rimuovere da questa data.');
+    nutritionDate = date;
+    planDay = null;
+    planEditor = null;
+    fileImport = null;
+    return saveAndRender('Piano svuotato dalla data scelta.');
   }
   if (form.id === 'plan-meal-form' && planEditor) {
     return submitPlanMeal(fields, 'save');
@@ -1604,9 +1852,11 @@ view.addEventListener('submit', async event => {
   if (form.id === 'food-form') {
     if (!clean(value('name'))) return notify('Inserisci il nome dell’alimento.');
     const meal = findMeal();
-    const food = { id: foodEdit || id(), name: clean(value('name')), kcal: number(value('kcal')),
-      protein: number(value('protein')), carbs: number(value('carbs')), fat: number(value('fat')) };
     const position = meal.items.findIndex(item => item.id === foodEdit);
+    const food = { id: foodEdit || id(), name: clean(value('name')), kcal: number(value('kcal')),
+      ...readPortion(fields, '', meal.items[position]),
+      protein: number(value('protein')), carbs: number(value('carbs')), fat: number(value('fat')) };
+    if (incompletePortion(food)) return notify('Compila quantità e unità insieme.');
     if (position === -1) meal.items.push(food);
     else meal.items[position] = food;
     foodEdit = '';
@@ -1768,6 +2018,7 @@ async function start() {
     storage = await openStorage();
     state = await storage.read();
     state.mealPlan ??= [];
+    state.shoppingChecks ??= [];
     state.workoutProgram ??= [];
   } catch {
     writable = false;

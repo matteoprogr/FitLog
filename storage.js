@@ -1,5 +1,7 @@
+import { PORTION_UNITS } from './shopping-list.js';
+
 export const initialState = () => ({
-  version: 1, workouts: [], routines: [], weights: [], foods: [], favorites: [], mealPlan: [], workoutProgram: [],
+  version: 1, workouts: [], routines: [], weights: [], foods: [], favorites: [], mealPlan: [], workoutProgram: [], shoppingChecks: [],
   draft: null, timer: null
 });
 
@@ -47,7 +49,10 @@ const workout = value => entry(value, item =>
   (item.circuitEntry === undefined || ['total', 'per-round'].includes(item.circuitEntry)) &&
   (item.programSlot === undefined || string(item.programSlot)));
 const food = value => entry(value, item => string(item.name) && optional(item.kcal, number) &&
-  ['protein', 'carbs', 'fat'].every(key => optional(item[key], number)));
+  ['protein', 'carbs', 'fat'].every(key => optional(item[key], number)) &&
+  ((item.quantity === undefined && item.unit === undefined) ||
+    (item.quantity === null && item.unit === null) ||
+    (number(item.quantity) && PORTION_UNITS.includes(item.unit))));
 const meal = value => entry(value, item => string(item.name) && optional(item.manual, number) &&
   list(item.items, food) && (item.note === undefined || string(item.note)) &&
   (item.planSlot === undefined || string(item.planSlot)));
@@ -65,6 +70,17 @@ const diary = value => entry(value, row => date(row.date) && optional(row.manual
 const timer = value => object(value) && ['watch', 'down', 'interval'].includes(value.mode) &&
   ['duration', 'work', 'rest', 'rounds'].every(key => Number.isInteger(value[key]) && value[key] > 0) &&
   number(value.elapsed) && optional(value.started, number);
+const shoppingQuantity = item => string(item.name) && Boolean(item.name.trim()) && number(item.quantity) &&
+  item.quantity > 0 && PORTION_UNITS.includes(item.unit);
+const shoppingWeek = row => entry(row, week =>
+  date(week.id) && Array.isArray(week.items) && week.items.every(string) &&
+  (week.discarded === undefined || (Array.isArray(week.discarded) && week.discarded.every(string))) &&
+  (week.clearedResolutions === undefined || (Array.isArray(week.clearedResolutions) && week.clearedResolutions.every(string))) &&
+  (week.manualItems === undefined || list(week.manualItems, item => entry(item, row =>
+    shoppingQuantity(row) && (row.recurring === undefined || typeof row.recurring === 'boolean') &&
+    (row.untilWeek === undefined || (row.recurring === true && date(row.untilWeek) && row.untilWeek > week.id))))) &&
+  (week.resolutions === undefined || list(week.resolutions, value => entry(value, item =>
+    string(item.original) && shoppingQuantity(item)))));
 
 export function validateBackup(value) {
   if (!object(value) || value.version !== 1 ||
@@ -72,8 +88,9 @@ export function validateBackup(value) {
       !list(value.weights, item => entry(item, row => date(row.date) && number(row.kg) && row.kg > 0)) ||
       !list(value.foods, diary) || (value.mealPlan !== undefined && !list(value.mealPlan, plannedSlot)) ||
       (value.workoutProgram !== undefined && !list(value.workoutProgram, programSlot)) ||
+      (value.shoppingChecks !== undefined && !list(value.shoppingChecks, shoppingWeek)) ||
       !list(value.favorites, meal) || !optional(value.draft, workout) || !optional(value.timer, timer)) {
     throw new Error('Il file non è un backup FitLog valido.');
   }
-  return { ...value, mealPlan: value.mealPlan ?? [], workoutProgram: value.workoutProgram ?? [] };
+  return { ...value, mealPlan: value.mealPlan ?? [], workoutProgram: value.workoutProgram ?? [], shoppingChecks: value.shoppingChecks ?? [] };
 }

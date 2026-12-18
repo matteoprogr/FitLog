@@ -352,7 +352,7 @@ function workoutForm(item, isRoutine) {
       ${item.exercises.map(exercise => {
         const previous = isRoutine ? null : lastExercise(exercise.name, item.id);
         return `<section class="card with-menu" data-exercise="${esc(exercise.id)}">
-          <div class="row"><strong>${esc(exercise.name || 'Esercizio')}</strong><button type="button" class="secondary" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expandedExercises.has(exercise.id)}">${expandedExercises.has(exercise.id) ? 'Comprimi' : 'Espandi'}</button></div>
+          <div class="exercise-heading"><strong>${esc(exercise.name || 'Esercizio')}</strong><button type="button" class="secondary" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expandedExercises.has(exercise.id)}">${expandedExercises.has(exercise.id) ? 'Comprimi' : 'Espandi'}</button></div>
           <div class="exercise-content" ${expandedExercises.has(exercise.id) ? '' : 'hidden'}>
           <div class="fields">${required(field('Esercizio', 'exercise-name', exercise.name, 'maxlength="100" placeholder="Es. Squat"'))}
             <label>Misura <select name="metric">${options(metrics, exercise.metric)}</select></label>
@@ -988,13 +988,82 @@ function agenda() {
   return `${intro('Agenda')}<div class="stack">
     <form class="card" id="appointment-form"><h2>${edited ? 'Modifica appuntamento' : 'Nuovo appuntamento'}</h2>
       ${required(field('Titolo', 'title', edited?.title, 'placeholder="Es. Nutrizionista"'))}
-      <div class="fields">${required(field('Data', 'date', edited?.date ?? day(), 'type="date"'))}
-      ${required(field('Ora', 'time', edited?.time, 'type="time"'))}</div>
+      <input type="hidden" name="date" value="${esc(edited?.date ?? day())}">
+      <input type="hidden" name="time" value="${esc(edited?.time ?? '')}">
+      <div><label for="open-appointment-picker">Data e ora</label>
+      <button type="button" class="secondary appointment-date-button" id="open-appointment-picker" data-action="appointment-picker">
+        <span id="appointment-date-label">${dateLabel(edited?.date ?? day())}${edited?.time ? ' · ' + esc(edited.time) : ' · Imposta l’ora'}</span>
+      </button></div>
       ${field('Luogo', 'place', edited?.place)}<label>Note <textarea name="note" rows="2">${esc(edited?.note)}</textarea></label>
       <div class="actions"><button type="submit">Salva appuntamento</button>${edited ? button('Annulla', 'cancel-appointment') : ''}</div></form>
     <section class="card"><h2>Prossimi appuntamenti</h2>${rows(appointments.filter(item => upcoming.has(item.id)))}</section>
     <section class="card"><h2>Appuntamenti passati</h2>${rows(appointments.filter(item => !upcoming.has(item.id)).reverse())}</section></div>`;
 }
+
+const appointmentPicker = $('#appointment-picker');
+const appointmentPickerForm = $('#appointment-picker-form');
+let appointmentPickerDate = '';
+let appointmentPickerMonth = '';
+
+function renderAppointmentCalendar() {
+  const first = parseDay(appointmentPickerMonth);
+  const month = first.getMonth();
+  const last = parseDay(appointmentPickerMonth);
+  last.setMonth(month + 1, 0);
+  const count = last.getDate();
+  const offset = (first.getDay() + 6) % 7;
+  $('#picker-month-label').textContent = new Intl.DateTimeFormat('it-IT', { month: 'long', year: 'numeric' }).format(first);
+  $('#picker-calendar').innerHTML = ['L', 'M', 'M', 'G', 'V', 'S', 'D'].map(name =>
+    `<small aria-hidden="true">${name}</small>`).join('') +
+    '<span></span>'.repeat(offset) + Array.from({ length: count }, (_, index) => {
+      const date = nextDate(appointmentPickerMonth, index);
+      return `<button type="button" class="secondary" data-picker-date="${date}" aria-label="${dateLabel(date)}"
+        aria-pressed="${date === appointmentPickerDate}" ${date === day() ? 'aria-current="date"' : ''}>${index + 1}</button>`;
+    }).join('');
+}
+
+function openAppointmentPicker() {
+  const form = $('#appointment-form');
+  if (!form) return;
+  appointmentPickerDate = form.elements.date.value || day();
+  appointmentPickerMonth = appointmentPickerDate.slice(0, 7) + '-01';
+  const now = new Date();
+  const [hour, minute] = form.elements.time.value ? form.elements.time.value.split(':') : [now.getHours(), now.getMinutes()];
+  appointmentPickerForm.elements.hour.value = String(hour).padStart(2, '0');
+  appointmentPickerForm.elements.minute.value = String(minute).padStart(2, '0');
+  renderAppointmentCalendar();
+  appointmentPicker.showModal();
+  appointmentPicker.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+}
+
+appointmentPicker.addEventListener('click', event => {
+  const date = event.target.closest('[data-picker-date]');
+  const month = event.target.closest('[data-month-step]');
+  if (date) {
+    appointmentPickerDate = date.dataset.pickerDate;
+    renderAppointmentCalendar();
+    appointmentPicker.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+  }
+  if (month) {
+    const first = parseDay(appointmentPickerMonth);
+    first.setMonth(first.getMonth() + Number(month.dataset.monthStep));
+    if (first.getFullYear() < 1 || first.getFullYear() > 9999) return;
+    appointmentPickerMonth = day(first);
+    renderAppointmentCalendar();
+  }
+});
+$('#cancel-appointment-picker').addEventListener('click', () => appointmentPicker.close());
+appointmentPickerForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const form = $('#appointment-form');
+  if (!form) return appointmentPicker.close();
+  const time = [appointmentPickerForm.elements.hour.value, appointmentPickerForm.elements.minute.value]
+    .map(value => String(Number(value)).padStart(2, '0')).join(':');
+  form.elements.date.value = appointmentPickerDate;
+  form.elements.time.value = time;
+  $('#appointment-date-label').textContent = `${dateLabel(appointmentPickerDate)} · ${time}`;
+  appointmentPicker.close();
+});
 
 function exportAppointment(item) {
   const escapeIcs = text => text.replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/[,;]/g, char => '\\' + char);
@@ -1034,10 +1103,12 @@ const backupDialog = $('#backup-dialog');
 function checkBackupReminder() {
   if (!ready || !writable || document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
   const status = state.backupStatus;
+  const interval = { weekly: 7, monthly: 30, off: 0 }[status.frequency ?? 'weekly'];
+  if (!interval) return;
   const now = Date.now();
   const since = status.lastExport ?? status.firstChange;
   if (since === null || status.lastChange === null || (status.lastExport !== null && status.lastChange <= status.lastExport) ||
-      now < since + 7 * 86400000 || now < (status.snoozeUntil ?? 0)) return;
+      now < since + interval * 86400000 || now < (status.snoozeUntil ?? 0)) return;
   backupDialog.returnValue = 'later';
   backupDialog.showModal();
 }
@@ -1054,6 +1125,12 @@ function dati() {
     <section class="card"><h2>Esporta</h2><p>Salva una copia completa o apri i dati in un foglio di calcolo.</p>
       <small>${state.backupStatus.lastExport ? 'Ultimo export avviato · ' + new Intl.DateTimeFormat('it-IT', { dateStyle: 'medium', timeStyle: 'short' }).format(state.backupStatus.lastExport) : 'Nessun export registrato.'}</small><div class="actions">
       ${button('Backup JSON', 'export-json', '', '')}${button('Esporta CSV', 'export-csv')}</div></section>
+    <form class="card" id="backup-settings"><h2>Promemoria backup</h2>
+      <label>Frequenza <select name="frequency">${options({
+        weekly: 'Settimanale (7 giorni)', monthly: 'Mensile (30 giorni)', off: 'Disattivato'
+      }, state.backupStatus.frequency ?? 'weekly')}</select></label>
+      <small>Il promemoria appare quando FitLog è aperta e ci sono modifiche da conservare.</small>
+      <button type="submit">Salva impostazione</button></form>
     <form class="card" id="import-form"><h2>Ripristina da backup</h2><p>Il ripristino sostituisce i dati presenti, compresa la sessione in corso.</p>
     <label>File di backup <input type="file" name="backup" accept=".json,application/json" required></label><button type="submit">Ripristina</button></form></div>`;
 }
@@ -1071,8 +1148,7 @@ function installCard() {
 }
 
 function importHelp() {
-  return `<section class="card" id="import-help">
-    <h2>Importazione da file</h2>
+  return `<div id="import-help" class="stack">
     <p>Allega il documento originale alla tua AI e incolla il prompt corrispondente. Se contiene dati personali che preferisci tenere privati, rimuovili prima di allegarlo.</p>
     <p>Scarica il JSON generato e usa <strong>Importa piano</strong> in Alimentazione oppure <strong>Importa scheda o programma</strong> in Allenamenti. Per il piano puoi scegliere una modalità settimanale o personalizzata e aggiungere o sostituire i pasti da una data. Per gli allenamenti puoi importare una singola scheda oppure un programma completo con assegnazioni ai giorni.</p>
     <p><strong>Prima di caricare il JSON, confrontalo con l’originale.</strong> Verifica i giorni della settimana, i pasti, le porzioni e le calorie oppure le assegnazioni delle schede, gli esercizi, le serie, i carichi, le ripetizioni e i recuperi. Controlla gli stessi dati nell’anteprima di FitLog prima di confermare.</p>
@@ -1083,26 +1159,39 @@ function importHelp() {
       ${button('Scarica esempio JSON', 'download-import-example', type)}
       ${type === 'meal-plan' ? button('Scarica esempio piano personalizzato', 'download-import-example', 'meal-plan-custom') : ''}
       ${type === 'workout-routine' ? button('Scarica esempio programma settimanale', 'download-import-example', 'workout-program') : ''}</div>
+      <p class="prompt-status" role="status"></p>
       <label>Prompt per ${format.label.toLowerCase()}
         <textarea id="prompt-${type}" rows="12" readonly>${esc(format.prompt)}</textarea>
       </label></details>`).join('')}
-  </section>`;
+  </div>`;
 }
 
 async function copyImportPrompt(type, trigger) {
   const prompt = importFormats[type].prompt;
   const textarea = $(`#prompt-${type}`);
+  const status = trigger.closest('details').querySelector('.prompt-status');
   try {
     await navigator.clipboard.writeText(prompt);
     trigger.textContent = 'Copiato';
-    notify('Prompt copiato.');
+    status.textContent = 'Prompt copiato.';
     setTimeout(() => { trigger.textContent = 'Copia prompt'; }, 2000);
   } catch {
     textarea?.focus();
     textarea?.select();
-    notify('Testo selezionato. Usa il comando Copia del dispositivo.');
+    status.textContent = 'Testo selezionato. Usa il comando Copia del dispositivo.';
   }
 }
+
+$('#info-dialog').addEventListener('click', event => {
+  const trigger = event.target.closest('button[data-action]');
+  if (!trigger) return;
+  const { action, key } = trigger.dataset;
+  if (action === 'copy-import-prompt') return copyImportPrompt(key, trigger);
+  if (action === 'download-import-example') {
+    const format = key === 'workout-program' ? workoutProgramExample : key === 'meal-plan-custom' ? customMealPlanExample : importFormats[key];
+    return download(format.filename, JSON.stringify(format.example, null, 2) + '\n', 'application/json');
+  }
+});
 
 function refreshInstallCard() {
   const card = $('#install-card');
@@ -1159,17 +1248,21 @@ const infoSections = [
     ['Record personale', 'Seleziona un esercizio. Il record considera tutto lo storico della misura selezionata e il filtro per tipologia. Per gli esercizi con carico vince il peso maggiore; a parità di kg vince il numero maggiore di ripetizioni. Per esempio, 8 kg × 8 ripetizioni supera 8 kg × 6. Per il corpo libero, gli esercizi a tempo e quelli a distanza conta rispettivamente il massimo di ripetizioni, durata o km.', 'Il grafico della migliore serie giornaliera usa lo stesso criterio e mostra le giornate del periodo selezionato.']],
   ['agenda', 'Agenda', 'Organizza gli appuntamenti e trasferiscili al calendario.',
     ['Inserimento e gestione', 'Inserisci titolo, data, ora, luogo facoltativo e note, quindi premi Salva appuntamento. Gli appuntamenti sono divisi tra prossimi e passati. Dal menu ⋯ puoi correggerli o eliminarli. I prossimi tre compaiono anche in Oggi.'],
+    ['Data e ora', 'Tocca il campo Data e ora, scegli il giorno nel calendario con le frecce per cambiare mese e inserisci ore e minuti. Usa Imposta per riportare i valori nell’appuntamento, poi Salva appuntamento.'],
     ['Esportazione ICS', 'Nel menu di un appuntamento scegli Esporta ICS per scaricare il file. Aprilo con il calendario del telefono o del computer per importare l’evento nella relativa applicazione.']],
   ['dati', 'Dati', 'Salva, esporta e ripristina una copia del diario.',
     ['Backup JSON', 'Premi Backup JSON per scaricare una copia completa. Include schede e sessioni di allenamento, eventuale bozza e timer, programma settimanale, pesate, diario alimentare, piano settimanale e personalizzato, tipologie e assegnazioni delle giornate, preferiti, lista della spesa con spunte e voci ricorrenti, quantità risolte e appuntamenti.'],
     ['Ripristino', 'In Ripristina da backup scegli un file JSON creato da FitLog. Dopo la conferma il file sostituisce i dati locali. Puoi usarlo anche per trasferire il diario a un altro browser o dispositivo. Conserva una copia su un percorso che saprai ritrovare.'],
     ['Esportazione CSV', 'Usa Esporta CSV per consultare i dati registrati in un foglio di calcolo. Per il ripristino completo del diario usa il backup JSON.'],
-    ['Promemoria di backup', 'FitLog registra quando viene avviato l’ultimo export. Dopo sette giorni dal primo cambiamento o dall’ultimo export, se ci sono modifiche da conservare, mostra una richiesta quando l’app è visibile. Puoi esportare subito oppure scegliere Ricordamelo domani.']]
+    ['Promemoria di backup', 'In Dati → Promemoria backup scegli Settimanale (7 giorni), Mensile (30 giorni) o Disattivato e salva l’impostazione. La frequenza scelta viene conservata nel backup.',
+      'FitLog registra quando viene avviato l’ultimo export. Alla scadenza, se ci sono modifiche da conservare, mostra la richiesta solo quando l’app è visibile. Puoi esportare subito oppure scegliere Ricordamelo domani.']]
 ];
 function info() {
   return `${intro('Info', 'Come usare il diario FitLog.')}<div class="grid">${installCard()}${infoSections.filter(([key]) => key !== 'install').map(([key, title, description]) =>
     `<section class="card info-card"><h2>${title}</h2><p>${description}</p><div class="actions info-actions">
-      ${button('Approfondisci', 'open-info', key)}<a class="button secondary" href="#${key}" aria-label="Apri ${esc(title)}">Apri</a></div></section>`).join('')}</div>${importHelp()}`;
+      ${button('Approfondisci', 'open-info', key)}<a class="button secondary" href="#${key}" aria-label="Apri ${esc(title)}">Apri</a></div></section>`).join('')}
+    <section class="card info-card"><h2>Importazione da file</h2><p>Prompt, istruzioni ed esempi JSON per importare piani alimentari e schede di allenamento.</p>
+      <div class="actions info-actions">${button('Approfondisci', 'open-info', 'import')}</div></section></div>`;
 }
 
 function download(filename, contents, type) {
@@ -1554,6 +1647,12 @@ view.addEventListener('click', async event => {
   const { action, key } = trigger.dataset;
   if (action === 'install-app') return installApp(trigger);
   if (action === 'open-info') {
+    if (key === 'import') {
+      $('#info-title').textContent = 'Importazione da file';
+      $('#info-content').innerHTML = importHelp();
+      $('#info-dialog').showModal();
+      return;
+    }
     const section = infoSections.find(row => row[0] === key);
     if (!section) return;
     $('#info-title').textContent = section[1];
@@ -1567,16 +1666,13 @@ view.addEventListener('click', async event => {
     if (appointment) exportAppointment(appointment);
     return;
   }
-  if (action === 'copy-import-prompt') return copyImportPrompt(key, trigger);
-  if (action === 'download-import-example') {
-    const format = key === 'workout-program' ? workoutProgramExample : key === 'meal-plan-custom' ? customMealPlanExample : importFormats[key];
-    return download(format.filename, JSON.stringify(format.example, null, 2) + '\n', 'application/json');
-  }
   if (!writable && !['export-json', 'export-csv'].includes(action)) return notify('Archiviazione locale non disponibile.');
   const saved = state.workouts.find(row => row.id === key);
   const template = state.routines.find(row => row.id === key);
   const item = activeWorkout();
   switch (action) {
+    case 'appointment-picker':
+      return openAppointmentPicker();
     case 'open-today-program':
       programDate = day();
       workoutEditor = '';
@@ -2083,11 +2179,27 @@ view.addEventListener('submit', async event => {
   if (form.id === 'appointment-form') {
     const title = clean(value('title'));
     if (!title) return notify('Inserisci il titolo dell’appuntamento.');
+    if (!value('date') || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value('time'))) {
+      notify('Imposta data e ora dell’appuntamento.');
+      $('#open-appointment-picker')?.focus();
+      return;
+    }
     const item = { id: appointmentEdit || id(), title, date: value('date'), time: value('time'), place: clean(value('place')), note: clean(value('note')) };
     remove(state.appointments, item.id);
     state.appointments.push(item);
     appointmentEdit = '';
     return saveAndRender('Appuntamento salvato.');
+  }
+  if (form.id === 'backup-settings') {
+    const frequency = value('frequency');
+    if (!['weekly', 'monthly', 'off'].includes(frequency)) return;
+    if (state.backupStatus.frequency !== frequency) state.backupStatus.snoozeUntil = null;
+    state.backupStatus.frequency = frequency;
+    persist(false);
+    render();
+    notify('Impostazione del promemoria salvata.');
+    checkBackupReminder();
+    return;
   }
   if (form.id === 'meal-plan-mode') {
     remove(state.mealPlanModes, nutritionDate);
@@ -2316,7 +2428,8 @@ function placeOverlay(anchor, overlay, preferBelow) {
   const topEdge = (viewPort?.offsetTop ?? 0) + inset;
   const rightEdge = leftEdge + (viewPort?.width ?? document.documentElement.clientWidth) - inset * 2;
   const visualBottom = topEdge + (viewPort?.height ?? window.innerHeight) - inset * 2;
-  const bottomEdge = Math.min(visualBottom, $('.bottom-nav').getBoundingClientRect().top - inset);
+  const nav = $('.bottom-nav').getBoundingClientRect();
+  const bottomEdge = nav.height ? Math.min(visualBottom, nav.top - inset) : visualBottom;
   const rect = anchor.getBoundingClientRect();
   if (rect.bottom <= topEdge || rect.top >= bottomEdge || bottomEdge <= topEdge) return false;
   overlay.style.maxWidth = `${rightEdge - leftEdge}px`;
@@ -2384,6 +2497,23 @@ window.addEventListener('resize', repositionOverlays);
 window.addEventListener('scroll', repositionOverlays, { passive: true });
 window.visualViewport?.addEventListener('resize', repositionOverlays);
 window.visualViewport?.addEventListener('scroll', repositionOverlays);
+function updateVisibleViewport() {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const root = document.documentElement;
+  const bottom = Math.max(0, window.innerHeight - viewport.offsetTop - viewport.height);
+  root.style.setProperty('--viewport-height', `${viewport.height}px`);
+  root.style.setProperty('--viewport-top', `${viewport.offsetTop}px`);
+  root.style.setProperty('--viewport-bottom-inset', `${bottom}px`);
+  root.classList.toggle('keyboard-open', viewport.scale === 1 && window.innerHeight - viewport.height > 100 &&
+    document.activeElement?.matches('input:not([type=hidden]), textarea'));
+}
+window.visualViewport?.addEventListener('resize', updateVisibleViewport);
+window.visualViewport?.addEventListener('scroll', updateVisibleViewport);
+window.addEventListener('resize', updateVisibleViewport);
+document.addEventListener('focusin', updateVisibleViewport);
+document.addEventListener('focusout', () => requestAnimationFrame(updateVisibleViewport));
+updateVisibleViewport();
 
 document.addEventListener('click', event => {
   const menu = event.target.closest('.action-menu');
@@ -2430,6 +2560,7 @@ standalone.addEventListener('change', refreshInstallCard);
 window.addEventListener('hashchange', () => {
   if (!ready) return;
   if (confirmDialog.open) confirmDialog.close('cancel');
+  if (appointmentPicker.open) appointmentPicker.close();
   fileImport = null;
   render();
   window.scrollTo(0, 0);
@@ -2443,6 +2574,7 @@ async function start() {
     state.mealPlan ??= [];
     state.shoppingChecks ??= [];
     state.workoutProgram ??= [];
+    state.backupStatus.frequency ??= 'weekly';
     if (state.backupStatus.firstChange === null && [state.workouts, state.weights, state.foods, state.mealPlan, state.routines, state.shoppingChecks].some(rows => rows.length)) {
       state.backupStatus.firstChange = state.backupStatus.lastChange = Date.now();
       persist(false);

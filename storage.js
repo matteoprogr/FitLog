@@ -3,7 +3,7 @@ import { PORTION_UNITS } from './shopping-list.js';
 export const initialState = () => ({
   version: 1, workouts: [], routines: [], weights: [], foods: [], favorites: [], mealPlan: [], workoutProgram: [], shoppingChecks: [],
   draft: null, timer: null, mealPlanModes: [], mealDayTypes: [], mealDayAssignments: [], appointments: [],
-  backupStatus: { lastExport: null, firstChange: null, lastChange: null, snoozeUntil: null }
+  backupStatus: { lastExport: null, firstChange: null, lastChange: null, snoozeUntil: null, frequency: 'weekly' }
 });
 
 export async function openStorage() {
@@ -99,9 +99,12 @@ export function validateBackup(value) {
         string(row.title) && Boolean(row.title.trim()) && date(row.date) && string(row.time) && /^([01]\d|2[0-3]):[0-5]\d$/.test(row.time) &&
         string(row.place) && string(row.note)))) ||
       (value.backupStatus !== undefined && (!object(value.backupStatus) ||
-        !['lastExport', 'firstChange', 'lastChange', 'snoozeUntil'].every(key => optional(value.backupStatus[key], number)))) ||
+        !['lastExport', 'firstChange', 'lastChange', 'snoozeUntil'].every(key => optional(value.backupStatus[key], number)) ||
+        (value.backupStatus.frequency !== undefined && !['weekly', 'monthly', 'off'].includes(value.backupStatus.frequency)))) ||
       !list(value.favorites, meal) || !optional(value.draft, workout) || !optional(value.timer, timer)) {
     throw new Error('Il file non è un backup FitLog valido.');
   }
-  return { ...initialState(), ...value, mealPlan: value.mealPlan ?? [], workoutProgram: value.workoutProgram ?? [], shoppingChecks: value.shoppingChecks ?? [] };
+  const defaults = initialState();
+  return { ...defaults, ...value, mealPlan: value.mealPlan ?? [], workoutProgram: value.workoutProgram ?? [],
+    shoppingChecks: value.shoppingChecks ?? [], backupStatus: { ...defaults.backupStatus, ...value.backupStatus } };
 }

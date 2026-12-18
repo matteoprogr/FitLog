@@ -1129,7 +1129,7 @@ function dati() {
       <label>Frequenza <select name="frequency">${options({
         weekly: 'Settimanale (7 giorni)', monthly: 'Mensile (30 giorni)', off: 'Disattivato'
       }, state.backupStatus.frequency ?? 'weekly')}</select></label>
-      <small>Il promemoria appare quando FitLog è aperta e ci sono modifiche da conservare.</small>
+      <p class="backup-settings-description">Il promemoria appare quando FitLog è aperta e ci sono modifiche da conservare.</p>
       <button type="submit">Salva impostazione</button></form>
     <form class="card" id="import-form"><h2>Ripristina da backup</h2><p>Il ripristino sostituisce i dati presenti, compresa la sessione in corso.</p>
     <label>File di backup <input type="file" name="backup" accept=".json,application/json" required></label><button type="submit">Ripristina</button></form></div>`;

@@ -135,6 +135,10 @@ textarea { resize: vertical; }
 .info-content section + section { padding-top: .75rem; border-top: 1px solid var(--line); }
 #info-dialog { overflow-y: auto; }
 .prompt-status:empty { display: none; }
+#backup-settings { display: grid; align-content: start; gap: .75rem; }
+#backup-settings > * { margin: 0; }
+.backup-settings-description { color: var(--muted); font-size: .85rem; line-height: 1.35; }
+#backup-settings > button { justify-self: start; }
 .info-actions > :only-child { grid-column: 1 / -1; }
 .info-card { display: flex; flex-direction: column; }
 .info-card > .info-actions { margin-top: auto; padding-top: .75rem; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }

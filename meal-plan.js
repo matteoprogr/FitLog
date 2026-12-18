@@ -41,11 +41,17 @@ export function clearMealPlanFrom(plan, diary, date) {
   return changed;
 }
 
-export function mealsForDate(plan, date, diary) {
-  return plan.filter(slot => slot.weekday === weekday(date)).flatMap(slot => {
+export function mealPlanMode(modes, date) {
+  return modes.filter(item => item.id <= date).sort((a, b) => b.id.localeCompare(a.id))[0]?.mode ?? 'weekly';
+}
+
+export function mealsForDate(plan, date, diary, dayType) {
+  return plan.filter(slot => dayType === undefined ? !slot.dayType && slot.weekday === weekday(date) :
+    Boolean(dayType) && slot.dayType === dayType).flatMap(slot => {
     const version = plannedVersion(slot, date);
     const override = diary?.planOverrides?.find(item => item.id === slot.id);
     const logged = diary?.meals.find(meal => meal.planSlot === slot.id);
+    if (override?.removed) return [];
     const meal = override?.meal ?? version?.meal ?? logged;
     return meal ? [{ slot, meal, logged, skipped: !logged && Boolean(override?.skipped),
       order: version?.order ?? 0 }] : [];
@@ -53,7 +59,11 @@ export function mealsForDate(plan, date, diary) {
 }
 
 export function setDailyOverride(diary, key, meal) {
-  Object.assign(dailyOverride(diary, key), { meal, skipped: false });
+  Object.assign(dailyOverride(diary, key), { meal, skipped: false, removed: false });
+}
+
+export function removeDailyMeal(diary, key) {
+  Object.assign(dailyOverride(diary, key), { removed: true, skipped: false });
 }
 
 export function setDailySkip(diary, key, skipped) {

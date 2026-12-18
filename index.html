@@ -22,6 +22,7 @@
     <a href="#peso" data-page="peso" aria-label="Peso" title="Peso"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M7 10a5 5 0 0 1 10 0H7zm5 0 2-3"/></svg></a>
     <a href="#alimentazione" data-page="alimentazione" aria-label="Alimentazione" title="Alimentazione"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v6a3 3 0 0 0 6 0V3M7 3v18m13 0V3c-3 1-5 5-5 9h5"/></svg></a>
     <a href="#progressi" data-page="progressi" aria-label="Progressi" title="Progressi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18M7 16l5-6 4 3 5-7"/></svg></a>
+    <a href="#agenda" data-page="agenda" aria-label="Agenda" title="Agenda"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-14 4h3m4 0h3m-10 3h3"/></svg></a>
     <a href="#dati" data-page="dati" aria-label="Dati" title="Dati"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v12h14V8m-9 5h4"/></svg></a>
     <a href="#info" data-page="info" aria-label="Info" title="Info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01"/></svg></a>
   </nav>
@@ -35,6 +36,19 @@
     <form method="dialog" class="actions">
       <button type="submit" class="secondary" value="cancel" autofocus>Annulla</button>
       <button type="submit" value="confirm" id="confirm-action"></button>
+    </form>
+  </dialog>
+  <dialog id="info-dialog" aria-labelledby="info-title">
+    <form method="dialog" class="dialog-close"><button type="submit" class="secondary" aria-label="Chiudi">×</button></form>
+    <h2 id="info-title"></h2><div class="info-content" id="info-content"></div>
+    <form method="dialog"><button type="submit">Chiudi</button></form>
+  </dialog>
+  <dialog id="backup-dialog" aria-labelledby="backup-title">
+    <h2 id="backup-title">È il momento di un backup</h2>
+    <p>Hai dati aggiornati da conservare. Scarica una copia completa del diario.</p>
+    <form method="dialog" class="actions">
+      <button type="submit" class="secondary" value="later" autofocus>Ricordamelo domani</button>
+      <button type="submit" value="export">Esporta backup</button>
     </form>
   </dialog>
   <dialog id="timer-dialog">

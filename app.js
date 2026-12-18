@@ -1,8 +1,8 @@
 import { initialState, openStorage, validateBackup } from './storage.js';
 import { clock, elapsed, setupTimer } from './timer.js';
-import { clearMealPlanFrom, mealsForDate, plannedVersion, setDailyOverride, setDailySkip, setPlannedVersion, setRecurringMeal, weekday } from './meal-plan.js';
-import { DAYS, SET_KINDS, WORKOUT_TYPES, importFormats, parseImport, workoutProgramExample } from './imports.js';
-import { PORTION_UNITS, manualItemsForWeek, shoppingResolutionsForWeek, shoppingRows } from './shopping-list.js';
+import { clearMealPlanFrom, mealPlanMode, mealsForDate, plannedVersion, removeDailyMeal, setDailyOverride, setDailySkip, setPlannedVersion, setRecurringMeal, weekday } from './meal-plan.js';
+import { DAYS, SET_KINDS, WORKOUT_TYPES, customMealPlanExample, importFormats, parseImport, workoutProgramExample } from './imports.js';
+import { PORTION_UNITS, editableFoodPortion, manualItemsForWeek, shoppingResolutionsForWeek, shoppingRows } from './shopping-list.js';
 
 const $ = selector => document.querySelector(selector);
 const view = $('#view');
@@ -71,7 +71,7 @@ const empty = text => `<p class="muted">${text}</p>`;
 const field = (label, name, value = '', attributes = '') =>
   `<label>${label}<input name="${name}" value="${esc(value)}" ${attributes}></label>`;
 const numeric = (label, name, value, min = 0, step = 'any', max = '') =>
-  field(label, name, value, `type="number" min="${min}" step="${step}" ${max === '' ? '' : `max="${max}"`}`);
+  field(label, name, value, `type="number" inputmode="${step === 1 ? 'numeric' : 'decimal'}" min="${min}" step="${step}" ${max === '' ? '' : `max="${max}"`}`);
 const required = html => html.replace('<input ', '<input required ');
 const foodLabel = item => item.quantity == null ? item.name : `${item.name} · ${fmt.format(item.quantity)} ${item.unit}`;
 const portionFields = (item, suffix = '') =>
@@ -83,6 +83,8 @@ function readPortion(fields, suffix = '', previous) {
   return quantity === null && unit === null && previous?.quantity === undefined ? {} : { quantity, unit };
 }
 const incompletePortion = item => (item.quantity == null) !== (item.unit == null);
+const betterRecord = (record, best) => !best || record.value > best.value ||
+  (record.value === best.value && record.repetitions > best.repetitions);
 const baseSet = () => ({ id: id(), load: '', reps: '', seconds: '', distance: '', rpe: '', kind: 'Normale' });
 const baseWorkout = () => ({
   id: id(), date: day(), name: '', type: types[0], note: '', rounds: 0,
@@ -128,16 +130,20 @@ let nutritionTab = 'diary';
 let shoppingDate = null;
 let shoppingEditor = null;
 let planDay = null;
+let planType = '';
+let appointmentEdit = '';
+const expandedExercises = new Set();
 let planEditor = null;
 let mealEdit = '';
 let foodEdit = '';
 let progress = { type: '', period: 'session', metric: 'duration', exercise: '' };
 const graphFilters = {
-  weight: { mode: 'week', custom: customRange() },
+  weight: { mode: 'month', custom: customRange() },
   training: { mode: 'week', custom: customRange() }
 };
 let showWeightAverage = false;
 let showWeightCalories = false;
+let showCalorieAverage = false;
 const historyPages = { workout: 0, weight: 0 };
 const chartData = new Map();
 let historyType = '';
@@ -227,7 +233,11 @@ function confirmAction(trigger, title, action, message) {
   });
 }
 
-function persist() {
+function persist(trackChange = true) {
+  if (trackChange) {
+    state.backupStatus.firstChange ??= Date.now();
+    state.backupStatus.lastChange = Date.now();
+  }
   const snapshot = structuredClone(state);
   writes = writes.catch(() => {}).then(() => storage.write(snapshot));
   writes.catch(() => notify('Salvataggio locale fallito. Esporta un backup dalla sezione Dati.'));
@@ -236,7 +246,7 @@ function persist() {
 
 function page() {
   const name = location.hash.slice(1);
-  return ['oggi', 'allenamenti', 'peso', 'alimentazione', 'progressi', 'dati', 'info'].includes(name) ? name : 'oggi';
+  return ['oggi', 'allenamenti', 'peso', 'alimentazione', 'progressi', 'agenda', 'dati', 'info'].includes(name) ? name : 'oggi';
 }
 
 function render() {
@@ -246,7 +256,7 @@ function render() {
     if (anchor.dataset.page === active) anchor.setAttribute('aria-current', 'page');
     else anchor.removeAttribute('aria-current');
   });
-  const pages = { oggi: home, allenamenti: workouts, peso: weights, alimentazione: nutrition, progressi: charts, dati, info };
+  const pages = { oggi: home, allenamenti: workouts, peso: weights, alimentazione: nutrition, progressi: charts, agenda, dati, info };
   view.innerHTML = pages[active]();
   updateWorkoutClock();
 }
@@ -255,6 +265,11 @@ function home() {
   const weight = [...state.weights].sort(byNewest)[0];
   const food = state.foods.find(entry => entry.date === day());
   const recent = [...state.workouts].sort(byNewest);
+  const pending = plannedRowsForDiary(day(), food).filter(row => !row.logged && !row.skipped);
+  const scheduled = state.workoutProgram.filter(slot => slot.weekday === weekday(day()) &&
+    !state.workouts.some(row => row.date === day() && row.programSlot === slot.id))
+    .map(slot => state.routines.find(item => item.id === slot.routineId)).filter(Boolean);
+  const upcoming = upcomingAppointments().slice(0, 3);
   return `<section class="hero"><h1>Il tuo diario</h1><p>Allenamento, peso e alimentazione in un unico posto.</p>
     <div class="actions">${state.draft ? button('Riprendi allenamento', 'resume', '', '') : ''}
     ${link('Vedi i progressi', 'progressi', 'secondary')}</div></section>
@@ -262,6 +277,10 @@ function home() {
       <a class="card stat peach" href="#allenamenti"><span>Allenamenti salvati</span><strong>${recent.length}</strong><small>Apri lo storico ↗</small></a>
       <a class="card stat lilac" href="#peso"><span>Ultima pesata</span><strong>${weight ? `${fmt.format(weight.kg)} kg` : '—'}</strong><small>${weight ? dateLabel(weight.date) : 'Aggiungi una pesata'} ↗</small></a>
       <a class="card stat yellow" href="#alimentazione"><span>Alimentazione di oggi</span><strong>${food && (food.manual !== null || food.meals.some(hasMealCalories)) ? `${fmt.format(foodTotal(food))} kcal` : '—'}</strong><small>Apri il diario ↗</small></a>
+    </div><div class="grid">
+      <section class="card"><h2>Oggi · Allenamento</h2>${scheduled.length ? scheduled.map(item => `<p>${esc(item.name)}</p>`).join('') : empty('Nessuna sessione prevista da completare.')}${button('Apri allenamenti', 'open-today-program')}</section>
+      <section class="card"><h2>Pasti da confermare</h2>${pending.length ? pending.map(row => `<p>${esc(row.meal.name)}</p>`).join('') : empty('Nessun pasto previsto da confermare.')}${button('Apri il diario di oggi', 'open-today-diary')}</section>
+      <section class="card"><h2>Prossimi appuntamenti</h2>${upcoming.length ? upcoming.map(item => `<p>${esc(item.title)} · ${dateLabel(item.date)} ${esc(item.time)}</p>`).join('') : empty('Nessun appuntamento in programma.')}${link('Apri agenda', 'agenda', 'secondary')}</section>
     </div><section class="card"><h2>Ultimi allenamenti</h2>${recent.length ?
       recent.slice(0, 3).map(item => `<div class="entry row"><strong>${esc(item.name)}</strong><small>${dateLabel(item.date)} · ${esc(item.type)} · ${duration(item)}</small></div>`).join('') :
       empty('Qui compariranno i tuoi allenamenti salvati.')}</section>`;
@@ -333,6 +352,8 @@ function workoutForm(item, isRoutine) {
       ${item.exercises.map(exercise => {
         const previous = isRoutine ? null : lastExercise(exercise.name, item.id);
         return `<section class="card with-menu" data-exercise="${esc(exercise.id)}">
+          <div class="row"><strong>${esc(exercise.name || 'Esercizio')}</strong><button type="button" class="secondary" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expandedExercises.has(exercise.id)}">${expandedExercises.has(exercise.id) ? 'Comprimi' : 'Espandi'}</button></div>
+          <div class="exercise-content" ${expandedExercises.has(exercise.id) ? '' : 'hidden'}>
           <div class="fields">${required(field('Esercizio', 'exercise-name', exercise.name, 'maxlength="100" placeholder="Es. Squat"'))}
             <label>Misura <select name="metric">${options(metrics, exercise.metric)}</select></label>
             ${field('Superserie', 'group', exercise.group, 'placeholder="Es. A" maxlength="24"')}
@@ -349,7 +370,7 @@ function workoutForm(item, isRoutine) {
             ${actionMenu('serie ' + (index + 1), button('Elimina serie', 'remove-set', '', 'danger'))}</div>`).join('')}</div>
           <div class="actions">${button('Aggiungi serie', 'add-set')}
             ${isRoutine ? '' : `<button type="button" class="secondary" data-action="exercise-rest" aria-label="Avvia recupero" title="Avvia recupero" ${exercise.rest > 0 ? '' : 'hidden'}>◷</button>`}
-            ${actionMenu(exercise.name || 'esercizio', button('Rimuovi esercizio', 'remove-exercise', '', 'danger'))}</div>
+            ${actionMenu(exercise.name || 'esercizio', button('Rimuovi esercizio', 'remove-exercise', '', 'danger'))}</div></div>
         </section>`;
       }).join('')}
       <section class="card actions${isRoutine ? '' : ' workout-footer'}">${button('Aggiungi esercizio', 'add-exercise')}
@@ -377,6 +398,7 @@ function draftFrom(source) {
 function openDraft(item) {
   if (state.draft) return notify('Salva o scarta la sessione in corso prima di aprirne un’altra.');
   state.draft = item;
+  expandedExercises.clear();
   workoutEditor = 'draft';
   persist();
   if (page() === 'allenamenti') render();
@@ -422,11 +444,11 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
   const lineUnit = line => line.secondary ? secondaryUnit : unit;
   const pointDetail = (line, point) => `${pointLabel(point)} · ${line.name} · ${fmt.format(point.value)} ${lineUnit(line)}` +
     (point.sessions ? ` · ${point.sessions} ${point.sessions === 1 ? 'sessione' : 'sessioni'}` : '') +
-    (point.partial ? ' · Totale parziale' : '');
+    (point.partial ? ' · Totale parziale' : '') + (point.note ? ` · ${point.note}` : '');
   const rows = series.flatMap(line => line.points.map(point => ({ date: point.date, label: pointDetail(line, point) })));
   chartData.set(key, rows.sort((a, b) => a.date.localeCompare(b.date)).map(row => row.label));
   const colors = ['#245c4e', '#90509a', '#a34a24'];
-  const colorFor = (line, index) => line.secondary ? colors[2] : colors[index % colors.length];
+  const colorFor = (line, index) => line.color ?? (line.secondary ? colors[2] : colors[index % colors.length]);
   const grid = primary ?? secondary;
   return `<div class="chart-frame">
     <svg class="chart" viewBox="0 0 640 350" role="group" aria-label="Grafico in ${esc(unit)}${secondary ? ' e ' + esc(secondaryUnit) : ''}">
@@ -441,7 +463,7 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
       if (!line.points.length) return '';
       const { y } = line.secondary ? secondary : primary;
       const color = colorFor(line, index);
-      return `<polyline points="${line.points.map((point, position) => `${x(point.date, position)},${y(point.value)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="3"/>
+      return `<polyline points="${line.points.map((point, position) => `${x(point.date, position)},${y(point.value)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="3" ${line.dashed ? 'stroke-dasharray="7 5"' : ''}/>
         ${line.points.map((point, position) => {
           const label = esc(pointDetail(line, point));
           return `<g class="chart-point" transform="translate(${x(point.date, position)} ${y(point.value)})" role="button"
@@ -463,8 +485,9 @@ function caloriePoints(range) {
     .flatMap(entry => {
       if (entry.manual !== null) return [{ date: entry.date, value: entry.manual }];
       if (!entry.meals.some(hasMealCalories)) return [];
-      const plan = mealsForDate(state.mealPlan, entry.date, entry);
-      const partial = plan.some(row => !row.logged && !row.skipped) || entry.meals.some(meal => !hasCompleteMealCalories(meal));
+      const plan = plannedRowsForDiary(entry.date, entry);
+      const partial = (planMode(entry.date) === 'custom' && !assignedType(entry.date)) ||
+        plan.some(row => !row.logged && !row.skipped) || entry.meals.some(meal => !hasCompleteMealCalories(meal));
       return [{ date: entry.date, value: foodTotal(entry), partial }];
     });
 }
@@ -480,6 +503,9 @@ function weights() {
   if (average.length) series.push({ name: averageName, points: average });
   const calories = showWeightCalories ? caloriePoints(range) : [];
   if (calories.length) series.push({ name: 'Calorie assunte', points: calories, secondary: true });
+  const calorieAverage = showCalorieAverage ? averageWeight(caloriePoints({ start: nextDate(range.start, 1 - range.days), end: range.end })
+    .filter(point => !point.partial), range) : [];
+  if (calorieAverage.length) series.push({ name: `Media calorie a ${range.days} giorni`, points: calorieAverage, secondary: true, color: '#76512d', dashed: true });
   return `${intro('Peso corporeo')}<div class="stack">
     <form class="card" id="weight-form"><h2>${edited ? 'Modifica pesata' : 'Aggiungi pesata'}</h2><div class="fields">
     ${required(field('Data', 'date', edited?.date ?? day(), 'type="date"'))}${required(numeric('Peso (kg)', 'kg', edited?.kg, .1, 'any'))}
@@ -489,6 +515,8 @@ function weights() {
       ${showWeightAverage && !average.length ? empty('Servono almeno due pesate nella finestra di calcolo.') : ''}
       <label class="inline"><input type="checkbox" id="show-calories" ${showWeightCalories ? 'checked' : ''}> Mostra calorie assunte</label>
       ${showWeightCalories && !calories.length ? empty('Nessuna caloria registrata nel periodo scelto.') : ''}
+      <label class="inline"><input type="checkbox" id="show-calorie-average" ${showCalorieAverage ? 'checked' : ''}> Media mobile delle calorie</label>
+      ${showCalorieAverage && !calorieAverage.length ? empty('Servono almeno due giornate con un totale calorico completo.') : ''}
       <div id="weight-chart">${chart('weight', series, 'kg', range, { secondaryUnit: 'kcal' })}</div></section>
     <section class="card"><h2>Storico pesate</h2>${historyList(sorted.reverse(), 'weight', row =>
       `<div class="entry row with-menu"><span><strong>${fmt.format(row.kg)} kg</strong> · ${dateLabel(row.date)}</span>
@@ -509,10 +537,17 @@ const weekDaysInOrder = [1, 2, 3, 4, 5, 6, 0];
 const weekdayDate = (reference, index) => nextDate(bucket(reference, 'week'), (index + 6) % 7);
 const planDate = index => weekdayDate(nutritionDate, index);
 const planRows = date => mealsForDate(state.mealPlan, date);
-const plannedRowsForDiary = (date, diary) => mealsForDate(state.mealPlan, date, diary).filter(row =>
+const planMode = date => mealPlanMode(state.mealPlanModes, date);
+const assignedType = date => state.mealDayAssignments.find(item => item.id === date)?.dayType ?? '';
+const plannedRowsForDiary = (date, diary) => mealsForDate(state.mealPlan, date, diary,
+  planMode(date) === 'custom' ? assignedType(date) : undefined).filter(row =>
   plannedVersion(row.slot, date)?.meal || diary?.planOverrides?.some(item => item.id === row.slot.id && item.meal));
 const dailyPlanRows = () => plannedRowsForDiary(nutritionDate, nutritionEntry());
 const chosenPlanDate = () => planDate(planDay ?? weekday(nutritionDate));
+const selectedPlanType = () => state.mealDayTypes.find(item => item.id === planType) ?? state.mealDayTypes[0];
+const editorDate = () => planMode(nutritionDate) === 'custom' ? nutritionDate : chosenPlanDate();
+const editorRows = date => planMode(nutritionDate) === 'custom' ?
+  mealsForDate(state.mealPlan, date, undefined, selectedPlanType()?.id ?? '') : planRows(date);
 const nextMealOrder = date => planRows(date).reduce((max, row) => Math.max(max, row.order + 1), 0);
 
 function copyDayForm(kind, source) {
@@ -571,13 +606,18 @@ function plannedDay() {
   const total = known.length ? `${fmt.format(calories)} kcal ${rows.every(row => hasCompleteMealCalories(row.meal)) ? 'previste' : 'previste già note'}` : '';
   return `<section class="card"><div class="row"><div><h2>Pasti previsti</h2>${total ? `<small>${total}</small>` : ''}</div>
     ${pending.length ? button('Conferma tutta la giornata', 'confirm-plan-day', '', '') : ''}</div>
+    ${planMode(nutritionDate) === 'custom' ? `<label>Tipo di giornata <select id="daily-meal-type">${options({
+      '': 'Da assegnare', ...Object.fromEntries(state.mealDayTypes.map(item => [item.id, item.name]))
+    }, assignedType(nutritionDate))}</select></label>` : ''}
     ${rows.length ? rows.map(({ slot, meal, logged, skipped }) => `<article class="entry with-menu plan-meal">
       <h3>${esc((logged ?? meal).name)}</h3>
-      <small>${logged ? 'Registrato' : skipped ? 'Saltato' : 'Da confermare'} · ${mealCalories(logged ?? meal)}</small>
+      <small><span class="meal-status ${logged ? 'done' : skipped ? 'skipped' : 'pending'}">${logged ? 'Registrato' : skipped ? 'Saltato' : 'Da confermare'}</span> · ${mealCalories(logged ?? meal)}</small>
       ${mealDescription(logged ?? meal)}
       ${!logged && !skipped ? button('Conferma pasto', 'confirm-plan-meal', slot.id) : ''}
       ${actionMenu(meal.name, button('Modifica', 'edit-daily-plan', slot.id),
-        ...(logged ? [] : [button(skipped ? 'Ripristina pasto' : 'Salta pasto', 'toggle-plan-skip', slot.id)]))}
+        ...(logged ? [] : [button(skipped ? 'Ripristina pasto' : 'Salta pasto', 'toggle-plan-skip', slot.id),
+          button('Elimina per oggi', 'delete-daily-plan', slot.id, 'danger')]),
+        button('Elimina dal piano', 'delete-recurring-plan', slot.id, 'danger'))}
     </article>`).join('') : empty('Nessun pasto previsto per questo giorno.')}</section>`;
 }
 
@@ -605,10 +645,49 @@ function weeklyPlan() {
       </form></details>` : ''}</section>`;
 }
 
+function customMealPlan() {
+  const selected = selectedPlanType();
+  const rows = selected ? editorRows(nutritionDate) : [];
+  const start = bucket(nutritionDate, 'week');
+  const days = Object.fromEntries(state.mealDayTypes.map(item => [item.id, item.name]));
+  return `<section class="card"><div class="row"><h2>Piano personalizzato</h2>
+      ${button('Importa piano', 'open-file-import', 'meal-plan')}</div>
+    <form class="fields" id="new-meal-day-type">${required(field('Nuovo tipo di giornata', 'name', '', 'placeholder="Es. Allenamento" maxlength="80"'))}
+      <button type="submit">Crea giornata</button></form>
+    ${selected ? `<label>Giornata da configurare <select id="plan-day-type">${options(days, selected.id)}</select></label>
+      <form class="fields" id="rename-meal-day-type">${required(field('Nome della giornata', 'name', selected.name))}<button type="submit">Rinomina</button></form>
+      ${button('Aggiungi pasto previsto', 'new-plan-meal', '', '')}
+      <small>Modifiche valide dal ${dateLabel(nutritionDate)}.</small>
+      ${rows.length ? rows.map(({ slot, meal }, index) => `<article class="entry plan-meal with-menu"><h3>${esc(meal.name)}</h3>
+        <small>${mealCalories(meal)}</small>${mealDescription(meal)}
+        ${actionMenu(meal.name, button('Modifica', 'edit-weekly-plan', slot.id),
+          ...(index ? [button('Sposta su', 'plan-move-up', slot.id)] : []),
+          ...(index < rows.length - 1 ? [button('Sposta giù', 'plan-move-down', slot.id)] : []),
+          button('Elimina dal piano', 'remove-plan-meal', slot.id, 'danger'))}</article>`).join('') : empty('Aggiungi i pasti di questa tipologia.')}` : empty('Crea una tipologia di giornata per iniziare.')}
+    <form id="assign-meal-week" class="stack"><h3>Assegna le giornate · ${dateRangeLabel(start, nextDate(start, 6))}</h3>
+      ${Array.from({ length: 7 }, (_, index) => {
+        const date = nextDate(start, index);
+        const custom = planMode(date) === 'custom';
+        return `<label>${weekdays[weekday(date)]} · ${dateLabel(date)} <select name="assignment-${date}" ${custom ? '' : 'disabled'}>
+          ${custom ? options({ '': 'Da assegnare', ...days }, assignedType(date)) : '<option>Piano settimanale</option>'}</select></label>`;
+      }).join('')}
+      <button type="submit">Salva assegnazioni</button></form>
+    ${state.mealPlan.some(slot => slot.dayType) ? `<details class="copy-day"><summary>Svuota piano</summary>
+      <form class="stack" id="clear-meal-plan">${required(field('Rimuovi i pasti dal', 'date', nutritionDate, 'type="date"'))}
+      <button type="submit" class="danger">Svuota piano personalizzato</button></form></details>` : ''}</section>`;
+}
+
+function assignMealDay(date, dayType) {
+  remove(state.mealDayAssignments, date);
+  if (dayType && state.mealDayTypes.some(item => item.id === dayType)) state.mealDayAssignments.push({ id: date, dayType });
+}
+
 function planSources(date) {
   const week = bucket(date, 'week');
   return [
     ...state.favorites.map(meal => [`favorite:${meal.id}`, meal, `Preferiti · ${meal.name}`]),
+    ...state.mealDayTypes.flatMap(type => mealsForDate(state.mealPlan, date, undefined, type.id)
+      .map(({ slot, meal }) => [`plan:${slot.id}`, meal, `${type.name} · ${meal.name}`])),
     ...weekDaysInOrder.flatMap(index => {
       const sourceDate = nextDate(week, (index + 6) % 7);
       if (sourceDate === date) return [];
@@ -622,7 +701,7 @@ function planMealForm() {
   const sources = planSources(date);
   const scoped = mode === 'daily';
   return `<form class="card" id="plan-meal-form">
-    <div class="row"><div><h2>${scoped ? 'Modifica pasto previsto' : 'Pasto del piano settimanale'}</h2>
+    <div class="row"><div><h2>${scoped ? 'Modifica pasto previsto' : 'Pasto del piano alimentare'}</h2>
       <small>${weekdays[weekday(date)]} · ${dateLabel(date)}</small></div>${button('Annulla', 'cancel-plan-edit')}</div>
     ${sources.length ? `<div class="fields"><label>Copia un pasto <select name="source"><option value="">Scegli un pasto</option>
       ${sources.map(([key, , label]) => `<option value="${esc(key)}">${esc(label)}</option>`).join('')}</select></label>
@@ -630,6 +709,7 @@ function planMealForm() {
     <div class="fields">${required(field('Nome del pasto', 'name', meal.name, 'maxlength="100" placeholder="Es. Colazione"'))}
       ${numeric('Stima del pasto (kcal)', 'kcal', meal.manual)}</div>
     <label>Descrizione <textarea name="note" rows="2" placeholder="Es. Yogurt con avena e frutta">${esc(meal.note)}</textarea></label>
+    ${meal.items.length ? '<small>Modifica la quantità per ricalcolare automaticamente i nutrienti già inseriti.</small>' : ''}
     ${meal.items.map((item, index) => `<div class="entry with-menu">
       <div class="fields">${required(field('Alimento', `item-name-${index}`, item.name))}
         ${portionFields(item, `-${index}`)}
@@ -668,6 +748,17 @@ function stopShoppingItem(item, weekId) {
   }
 }
 
+function shoppingCategory(name) {
+  const categories = [
+    ['Frutta e verdura', /\b(mel[ae]|banan[ae]|per[ae]|aranc[ei]|frutta|verdure?|zucchin[ae]|pomodor\w*|carot[ae]|insalata|patat[ae]|broccol\w*|spinaci|peperon\w*|cipoll\w*)\b/i],
+    ['Carne, pesce e uova', /\b(pol[lm]\w*|tacchin\w*|manzo|vitello|maiale|carne|pesce|tonno|salmon\w*|merluzz\w*|uov[oa]|prosciutto)\b/i],
+    ['Latte e derivati', /\b(latte|yogurt|formagg\w*|ricotta|mozzarella|burro|kefir|parmigiano)\b/i],
+    ['Pane, cereali e pasta', /\b(pasta|riso|pane|avena|cereal\w*|farina|fette biscottate|cracker|quinoa|couscous)\b/i],
+    ['Dispensa', /\b(olio|sale|zucchero|miele|legum\w*|ceci|fagiol\w*|lenticchi\w*|noci|mandorl\w*|spezie|passata|aceto)\b/i]
+  ];
+  return categories.find(([, pattern]) => pattern.test(name))?.[0] ?? 'Altro';
+}
+
 function shoppingList() {
   const start = bucket(shoppingDate ?? nutritionDate, 'week');
   const end = nextDate(start, 6);
@@ -695,10 +786,20 @@ function shoppingList() {
     <input type="checkbox" data-shopping-item="${esc(row.id)}" ${checked.has(row.id) ? 'checked' : ''}>
     <span><strong>${esc(row.name)}</strong><small>${detail}</small></span></label>
     ${actions.length ? actionMenu(row.name, ...actions) : ''}</li>`;
+  const categories = new Map();
+  for (const row of measured) {
+    const category = shoppingCategory(row.name);
+    if (!categories.has(category)) categories.set(category, []);
+    categories.get(category).push(row);
+  }
+  const remaining = [...measured, ...unmeasured].filter(row => !checked.has(row.id)).length;
   return `<section class="card" id="shopping-list" data-week="${start}">
     <div class="row"><div><h2>Lista della spesa</h2><p>${dateRangeLabel(start, end)}</p></div>
       <label>Settimana di riferimento <input type="date" id="shopping-date" value="${shoppingDate ?? nutritionDate}"></label>
       ${button('Aggiungi voce', 'add-shopping-item', '', '')}</div>
+    <p id="shopping-remaining" role="status">${remaining} voci da acquistare</p>
+    ${Array.from({ length: 7 }, (_, i) => nextDate(start, i)).some(date => planMode(date) === 'custom' && !assignedType(date)) ?
+      '<p class="import-warning">Alcune giornate del piano personalizzato sono ancora da assegnare. La lista potrebbe essere incompleta.</p>' : ''}
     ${edited ? `<form class="stack" id="shopping-resolution">
       <h3>${edited.manual ? (edited.id ? 'Modifica voce aggiunta' : 'Aggiungi voce') : 'Specifica nome e quantità'}</h3>
       ${edited.manual ? '' : `<p>Nome e quantità si applicano a ogni occorrenza di «${esc(edited.original)}» da questa settimana in poi.</p>`}
@@ -711,7 +812,7 @@ function shoppingList() {
         ${button('Annulla', 'cancel-shopping-resolution')}
         ${!edited.manual && resolutions.some(row => row.id === edited.id) ? button('Riporta da verificare da questa settimana', 'reset-shopping-resolution') : ''}</div>
     </form>` : ''}
-    ${measured.length ? `<ul class="shopping-items">${measured.map(row => item(row, quantity(row) +
+    ${[...categories].map(([category, rows]) => `<section class="shopping-category"><h3>${category}</h3><ul class="shopping-items">${rows.map(row => item(row, quantity(row) +
       (row.manualIds.some(key => manualItems.find(item => item.id === key)?.recurring) ? ' · Voce ricorrente' : ''), [...row.sources.map(source => {
       const { original } = resolutions.find(item => item.id === source);
       return button(row.sources.length === 1 ? 'Modifica nome e quantità' : `Modifica ${esc(original)}`, 'edit-shopping-resolution', source);
@@ -719,7 +820,7 @@ function shoppingList() {
       const manual = manualItems.find(item => item.id === key);
       const label = row.manualIds.length === 1 ? 'voce aggiunta' : esc(`${manual.name} · ${fmt.format(manual.quantity)} ${manual.unit}`);
       return [button(`Modifica ${label}`, 'edit-shopping-item', key), button(`Elimina ${label}`, 'delete-shopping-item', key, 'danger')];
-    })])).join('')}</ul>` : ''}
+    })])).join('')}</ul></section>`).join('')}
     ${unmeasured.length ? `<h3>Quantità da verificare</h3><ul class="shopping-items">${unmeasured.map(row =>
       item(row, `${dateLabel(row.date)} · ${esc(row.meal)}`, [
         button('Specifica nome e quantità', 'edit-shopping-resolution', row.source),
@@ -730,7 +831,7 @@ function shoppingList() {
 
 function nutrition() {
   const tabs = `<div class="actions nutrition-tabs" role="group" aria-label="Viste alimentazione">
-    ${Object.entries({ diary: 'Diario giornaliero', plan: 'Piano settimanale', shopping: 'Lista della spesa' }).map(([tab, title]) =>
+    ${Object.entries({ diary: 'Diario giornaliero', plan: planMode(nutritionDate) === 'custom' ? 'Piano personalizzato' : 'Piano settimanale', shopping: 'Lista della spesa' }).map(([tab, title]) =>
       `<button type="button" class="secondary" data-action="nutrition-tab" data-key="${tab}"
       aria-pressed="${tab === nutritionTab}">${title}</button>`).join('')}</div>`;
   const heading = intro('Alimentazione') + tabs;
@@ -747,8 +848,11 @@ function nutrition() {
       return `<div><dt>${label}</dt><dd>${fmt.format(grams)} g</dd></div>`;
     });
   const dayField = `<label>${nutritionTab === 'plan' ? 'Data di riferimento' : 'Giorno'} <input type="date" id="nutrition-date" value="${nutritionDate}"></label>`;
-  if (nutritionTab === 'plan') return `${heading}<div class="stack"><section class="card yellow">${dayField}</section>
-    ${weeklyPlan()}${importPanel('meal-plan')}${planEditor ? planMealForm() : ''}</div>`;
+  if (nutritionTab === 'plan') return `${heading}<div class="stack"><section class="card yellow">${dayField}
+    <form class="fields" id="meal-plan-mode"><label>Modalità dal giorno selezionato <select name="mode">${options({
+      weekly: 'Settimanale', custom: 'Personalizzata'
+    }, planMode(nutritionDate))}</select></label><button type="submit">Applica modalità</button></form></section>
+    ${planMode(nutritionDate) === 'custom' ? customMealPlan() : weeklyPlan()}${importPanel('meal-plan')}${planEditor ? planMealForm() : ''}</div>`;
   return `${heading}<div class="stack">
     <section class="card yellow"><div class="row">${dayField}
     <strong>${entry && (entry.manual !== null || meals.some(hasMealCalories)) ? `${fmt.format(foodTotal(entry))} kcal ${entry.manual === null && meals.some(meal => !hasCompleteMealCalories(meal)) ? 'registrate già note' : 'registrate'}` : '— kcal registrate'}</strong></div>
@@ -775,7 +879,7 @@ function nutrition() {
 }
 
 function mealForm(meal) {
-  const edited = meal.items.find(item => item.id === foodEdit);
+  const edited = editableFoodPortion(meal.items.find(item => item.id === foodEdit));
   const sum = meal.items.reduce((total, item) => total + item.kcal, 0);
   return `<section class="card" id="meal-editor"><div class="row"><h2>${esc(meal.name || 'Nuovo pasto')}</h2>${button('Chiudi', 'close-meal')}</div>
     <form id="meal-form" class="fields">${required(field('Nome del pasto', 'name', meal.name, 'placeholder="Es. Colazione"'))}
@@ -785,6 +889,7 @@ function mealForm(meal) {
     ${meal.items.map(item => `<div class="entry row with-menu"><span>${esc(foodLabel(item))}${item.kcal === null ? '' : ` · ${fmt.format(item.kcal)} kcal`}</span><div class="actions">
       ${actionMenu(item.name, button('Modifica', 'edit-food', item.id), button('Elimina', 'delete-food', item.id, 'danger'))}</div></div>`).join('')}
     <form id="food-form" class="stack"><h3>${edited ? 'Modifica alimento' : 'Aggiungi alimento'}</h3>
+      ${edited ? '<small>Quando cambi la quantità, i nutrienti già inseriti vengono ricalcolati.</small>' : ''}
       <div class="fields">${required(field('Alimento', 'name', edited?.name, 'placeholder="Es. Yogurt"'))}
       ${portionFields(edited)}
       ${numeric('Energia (kcal)', 'kcal', edited?.kcal)}${numeric('Proteine (g)', 'protein', edited?.protein)}
@@ -843,14 +948,14 @@ function charts() {
       const key = { load: 'load', reps: 'reps', time: 'seconds', distance: 'distance' }[item.metric];
       if (set[key] === '') return [];
       const unit = { load: 'kg', reps: 'rip.', time: 's', distance: 'km' }[item.metric];
-      return [{ date: row.date, value: set[key], unit, note: setSummary(set, item.metric) }];
+      return [{ date: row.date, value: set[key], repetitions: item.metric === 'load' ? Number(set.reps) : 0, unit, note: setSummary(set, item.metric) }];
     })));
   const bestByDay = new Map();
   for (const record of records) {
     if (!inRange(record.date, range)) continue;
-    if (!bestByDay.has(record.date) || record.value > bestByDay.get(record.date).value) bestByDay.set(record.date, record);
+    if (betterRecord(record, bestByDay.get(record.date))) bestByDay.set(record.date, record);
   }
-  const record = records.reduce((best, item) => !best || item.value > best.value ? item : best, null);
+  const record = records.reduce((best, item) => betterRecord(item, best) ? item : best, null);
   return `${intro('Progressi')}<div class="stack"><section class="card">${periodControls('training')}</section>
     <section class="card"><h2>Andamento degli allenamenti</h2>
     <div class="fields"><label>Tipologia <select data-progress="type">${options({ '': 'Tutte', ...choices(types) }, progress.type)}</select></label>
@@ -865,9 +970,89 @@ function charts() {
     empty(progress.exercise ? 'Nessuna serie per questo esercizio nel periodo scelto.' : 'Seleziona un esercizio con serie registrate.')}</section></div>`;
 }
 
+function upcomingAppointments() {
+  const now = new Date();
+  return [...state.appointments].filter(item => new Date(`${item.date}T${item.time}`) >= now)
+    .sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
+}
+
+function agenda() {
+  const edited = state.appointments.find(item => item.id === appointmentEdit);
+  const appointments = [...state.appointments].sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
+  const upcoming = new Set(upcomingAppointments().map(item => item.id));
+  const rows = list => list.length ? list.map(item => `<article class="entry with-menu">
+    <h3>${esc(item.title)}</h3><p>${dateLabel(item.date)} · ${esc(item.time)}</p>
+    ${item.place ? `<small>${esc(item.place)}</small>` : ''}${item.note ? `<p class="meal-note">${esc(item.note)}</p>` : ''}
+    ${actionMenu(item.title, button('Esporta ICS', 'export-appointment', item.id), button('Modifica', 'edit-appointment', item.id),
+      button('Elimina', 'delete-appointment', item.id, 'danger'))}</article>`).join('') : empty('Nessun appuntamento.');
+  return `${intro('Agenda')}<div class="stack">
+    <form class="card" id="appointment-form"><h2>${edited ? 'Modifica appuntamento' : 'Nuovo appuntamento'}</h2>
+      ${required(field('Titolo', 'title', edited?.title, 'placeholder="Es. Nutrizionista"'))}
+      <div class="fields">${required(field('Data', 'date', edited?.date ?? day(), 'type="date"'))}
+      ${required(field('Ora', 'time', edited?.time, 'type="time"'))}</div>
+      ${field('Luogo', 'place', edited?.place)}<label>Note <textarea name="note" rows="2">${esc(edited?.note)}</textarea></label>
+      <div class="actions"><button type="submit">Salva appuntamento</button>${edited ? button('Annulla', 'cancel-appointment') : ''}</div></form>
+    <section class="card"><h2>Prossimi appuntamenti</h2>${rows(appointments.filter(item => upcoming.has(item.id)))}</section>
+    <section class="card"><h2>Appuntamenti passati</h2>${rows(appointments.filter(item => !upcoming.has(item.id)).reverse())}</section></div>`;
+}
+
+function exportAppointment(item) {
+  const escapeIcs = text => text.replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/[,;]/g, char => '\\' + char);
+  const stamp = new Date().toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const start = item.date.replaceAll('-', '') + 'T' + item.time.replace(':', '') + '00';
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//FitLog//Agenda//IT', 'CALSCALE:GREGORIAN',
+    'BEGIN:VEVENT', 'UID:' + encodeURIComponent(item.id) + '@fitlog', 'DTSTAMP:' + stamp, 'DTSTART:' + start, 'SUMMARY:' + escapeIcs(item.title),
+    'LOCATION:' + escapeIcs(item.place), 'DESCRIPTION:' + escapeIcs(item.note), 'END:VEVENT', 'END:VCALENDAR'];
+  const encoder = new TextEncoder();
+  const folded = lines.map(line => {
+    let result = '';
+    let bytes = 0;
+    for (const char of line) {
+      const length = encoder.encode(char).length;
+      if (bytes + length > 75) {
+        result += '\r\n ';
+        bytes = 1;
+      }
+      result += char;
+      bytes += length;
+    }
+    return result;
+  });
+  download(`fitlog-appuntamento-${item.date}.ics`, folded.join('\r\n') + '\r\n', 'text/calendar;charset=utf-8');
+}
+
+function exportBackup() {
+  const status = state.backupStatus;
+  status.lastExport = Date.now();
+  status.snoozeUntil = null;
+  download(`fitlog-${day()}.json`, JSON.stringify(state, null, 2), 'application/json');
+  if (writable) persist(false);
+  if (page() === 'dati') render();
+}
+
+const backupDialog = $('#backup-dialog');
+function checkBackupReminder() {
+  if (!ready || !writable || document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
+  const status = state.backupStatus;
+  const now = Date.now();
+  const since = status.lastExport ?? status.firstChange;
+  if (since === null || status.lastChange === null || (status.lastExport !== null && status.lastChange <= status.lastExport) ||
+      now < since + 7 * 86400000 || now < (status.snoozeUntil ?? 0)) return;
+  backupDialog.returnValue = 'later';
+  backupDialog.showModal();
+}
+backupDialog.addEventListener('close', () => {
+  if (backupDialog.returnValue === 'export') exportBackup();
+  else {
+    state.backupStatus.snoozeUntil = Date.now() + 86400000;
+    persist(false);
+  }
+});
+
 function dati() {
   return `${intro('I tuoi dati', 'Lo storico è salvato in questo browser.')}<div class="grid">
-    <section class="card"><h2>Esporta</h2><p>Salva una copia completa o apri i dati in un foglio di calcolo.</p><div class="actions">
+    <section class="card"><h2>Esporta</h2><p>Salva una copia completa o apri i dati in un foglio di calcolo.</p>
+      <small>${state.backupStatus.lastExport ? 'Ultimo export avviato · ' + new Intl.DateTimeFormat('it-IT', { dateStyle: 'medium', timeStyle: 'short' }).format(state.backupStatus.lastExport) : 'Nessun export registrato.'}</small><div class="actions">
       ${button('Backup JSON', 'export-json', '', '')}${button('Esporta CSV', 'export-csv')}</div></section>
     <form class="card" id="import-form"><h2>Ripristina da backup</h2><p>Il ripristino sostituisce i dati presenti, compresa la sessione in corso.</p>
     <label>File di backup <input type="file" name="backup" accept=".json,application/json" required></label><button type="submit">Ripristina</button></form></div>`;
@@ -881,19 +1066,22 @@ function installCard() {
   return `<section class="card" id="install-card"><h2>Installa FitLog</h2>
     ${installed ? '<p role="status">FitLog è installata su questo dispositivo.</p>' : `
       <p>Aggiungi FitLog alle tue app per aprire il diario in una finestra dedicata.</p>
-      ${installPrompt ? button('Installa FitLog', 'install-app', '', '') : `<p>${instructions}</p>`}`}</section>`;
+      ${installPrompt ? button('Installa FitLog', 'install-app', '', '') : `<p>${instructions}</p>`}`}
+    ${button('Approfondisci', 'open-info', 'install')}</section>`;
 }
 
 function importHelp() {
   return `<section class="card" id="import-help">
     <h2>Importazione da file</h2>
     <p>Allega il documento originale alla tua AI e incolla il prompt corrispondente. Se contiene dati personali che preferisci tenere privati, rimuovili prima di allegarlo.</p>
+    <p>Scarica il JSON generato e usa <strong>Importa piano</strong> in Alimentazione oppure <strong>Importa scheda o programma</strong> in Allenamenti. Per il piano puoi scegliere una modalità settimanale o personalizzata e aggiungere o sostituire i pasti da una data. Per gli allenamenti puoi importare una singola scheda oppure un programma completo con assegnazioni ai giorni.</p>
     <p><strong>Prima di caricare il JSON, confrontalo con l’originale.</strong> Verifica i giorni della settimana, i pasti, le porzioni e le calorie oppure le assegnazioni delle schede, gli esercizi, le serie, i carichi, le ripetizioni e i recuperi. Controlla gli stessi dati nell’anteprima di FitLog prima di confermare.</p>
-    <p>Per i valori nutrizionali integrati da Internet, verifica nelle note le fonti e le stime. Controlla che l’alimento generico usato sia comparabile e che i valori si riferiscano alla porzione indicata nel piano.</p>
+    <p>Per i valori nutrizionali integrati da Internet, verifica le fonti e le stime eventualmente riportate nelle note. Controlla che l’alimento generico usato sia comparabile e che i valori si riferiscano alla porzione indicata nel piano. Le quantità e le unità separate nel JSON aiutano anche a calcolare la lista della spesa.</p>
     ${Object.entries(importFormats).map(([type, format]) => `<details class="entry prompt-details">
       <summary>${format.label}</summary>
       <div class="actions">${button('Copia prompt', 'copy-import-prompt', type, '')}
       ${button('Scarica esempio JSON', 'download-import-example', type)}
+      ${type === 'meal-plan' ? button('Scarica esempio piano personalizzato', 'download-import-example', 'meal-plan-custom') : ''}
       ${type === 'workout-routine' ? button('Scarica esempio programma settimanale', 'download-import-example', 'workout-program') : ''}</div>
       <label>Prompt per ${format.label.toLowerCase()}
         <textarea id="prompt-${type}" rows="12" readonly>${esc(format.prompt)}</textarea>
@@ -939,21 +1127,49 @@ async function installApp(trigger) {
   }
 }
 
+const infoSections = [
+  ['install', 'Installazione e uso offline', 'Installa FitLog per aprirla dalla schermata Home.',
+    ['Installazione', 'Apri FitLog in un browser compatibile tramite HTTPS. Usa il pulsante Installa FitLog, se disponibile, oppure il menu del browser. Su iPhone, in Safari, usa Condividi e Aggiungi alla schermata Home, con Apri come app web.'],
+    ['Uso offline e dati', 'Dopo il primo caricamento online FitLog può funzionare offline. Il diario è conservato nella memoria locale del browser o dell’app web installata. Se cambi dispositivo o profilo del browser, usa un backup JSON per trasferire i dati.']],
+  ['oggi', 'Oggi', 'Consulta i dati e gli impegni della giornata.',
+    ['Riepilogo', 'Le tre card mostrano il numero degli allenamenti salvati, l’ultima pesata e le calorie registrate oggi. Toccando una card apri la sezione corrispondente.'],
+    ['Impegni di oggi', 'Gli allenamenti previsti mostrano le schede ancora da completare per il giorno corrente. Nei pasti da confermare trovi quelli previsti e ancora in sospeso. I prossimi appuntamenti vengono mostrati in ordine di data e ora.'],
+    ['Riprendere un allenamento', 'Se una sessione è ancora in corso, usa Riprendi allenamento. Ultimi allenamenti mostra fino a tre sessioni salvate in ordine di data. Lo storico completo si trova in Allenamenti.']],
+  ['allenamenti', 'Allenamenti', 'Crea schede, pianifica le sessioni e registra gli esercizi.',
+    ['Avvio e salvataggio', 'Scegli Avvia ora, una scheda salvata o una sessione del programma. Per inserire un allenamento già svolto usa Registra a posteriori e imposta data e tempo. Puoi scegliere Sala pesi, Circuito, Cardio o Altro e aggiungere note.', 'Il cronometro della sessione può essere avviato e sospeso. Salva allenamento registra la sessione nello storico. Il menu ⋯ nel primo riquadro permette di tornare alle schede e riprendere la bozza più avanti oppure scartarla con conferma.'],
+    ['Schede e programma', 'Crea una scheda riutilizzabile oppure usa Importa scheda o programma per caricare un JSON. Il programma settimanale consente di assegnare una o più schede ai giorni e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente.', 'Seleziona la data del programma per vedere le schede previste, avviare o registrare una sessione passata e aprire una già completata. Le sessioni sono legate alla data scelta.'],
+    ['Esercizi e serie', 'Le card degli esercizi sono compresse all’apertura. Usa Espandi per inserire i dati e Comprimi per ridurre lo spazio occupato. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Puoi inserire recupero, RPE, superserie e il tipo di serie. Gli esercizi già svolti mostrano i valori della sessione precedente.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
+    ['Recuperi e timer', 'Imposta i secondi di recupero nell’esercizio e usa l’icona del cronometro per avviarli. Il Timer in alto offre cronometro, conto alla rovescia e intervalli lavoro/pausa, con avvio, pausa e azzeramento. Gli avvisi a schermo bloccato dipendono dal browser e dal dispositivo.'],
+    ['Storico', 'Filtra per tipologia di allenamento e scorri lo storico di dieci voci per pagina con le frecce. Il menu ⋯ permette di modificare, duplicare, creare una scheda da una sessione salvata o eliminarla.']],
+  ['peso', 'Peso', 'Registra il peso e confronta l’andamento con le calorie assunte.',
+    ['Pesate', 'Inserisci data e peso in kg e salva. Puoi correggere o eliminare una pesata dallo storico. Se inserisci una seconda pesata per la stessa data, FitLog chiede se vuoi sostituire quella esistente. Lo storico mostra dieci voci per pagina.'],
+    ['Grafico del peso', 'Il periodo iniziale è il mese corrente. Puoi scegliere settimana, mese, anno o un intervallo personalizzato. La linea delle pesate è sempre presente quando ci sono misure per il periodo. Tocca un punto per leggerne data e valore, oppure consulta Dati del grafico con la paginazione.'],
+    ['Media mobile', 'La media mobile attenua le oscillazioni quotidiane per evidenziare la tendenza. La finestra è di 7 giorni per la settimana, 30 per il mese, 365 per l’anno oppure pari alla durata del periodo personalizzato. Per ogni pesata FitLog calcola la media delle misure disponibili nella finestra, comprese quelle precedenti all’inizio della vista quando pertinenti.', 'Per esempio, con pesate di 74,0 kg, 74,6 kg e 74,3 kg, la media è 74,3 kg. I giorni senza pesata restano fuori dal calcolo. Servono almeno due pesate nella finestra.'],
+    ['Calorie e media calorica', 'Attiva Mostra calorie assunte per vedere i totali giornalieri sull’asse destro in kcal e il peso sull’asse sinistro in kg. FitLog usa il totale dichiarato o la somma dei pasti registrati e segnala i totali parziali quando mancano pasti previsti o valori calorici. I punti disponibili vengono collegati anche se mancano dei giorni.', 'Puoi attivare separatamente la media mobile del peso e la media mobile delle calorie. La seconda usa i totali calorici giornalieri completi disponibili nella finestra. Servono almeno due giornate complete.']],
+  ['alimentazione', 'Alimentazione', 'Organizza la dieta, registra i pasti e prepara la lista della spesa.',
+    ['Diario giornaliero', 'Seleziona una data e registra il totale calorico oppure i pasti e i singoli alimenti. I valori di proteine, carboidrati e grassi sono espressi in grammi e vengono sommati dagli alimenti inseriti.', 'Il totale dichiarato della giornata ha precedenza sulla somma dei pasti. Per esempio, 2.100 kcal dichiarate e un pranzo confermato da 650 kcal danno un totale giornaliero di 2.100 kcal, con 650 attribuite ai pasti. Usa Usa somma dei pasti per calcolare il totale dai pasti. Per un pasto vale la stessa regola tra stima dichiarata e somma degli alimenti.'],
+    ['Conferma e modifica dei pasti', 'I pasti previsti mostrano lo stato Da confermare, Registrato o Saltato. Usa Conferma pasto per registrare una voce oppure Conferma tutta la giornata per aggiungere i pasti in sospeso. Il menu ⋯ permette di saltare o ripristinare un pasto, eliminarlo dalla giornata o dal piano, e modificarlo solo per quella data oppure da quella data in poi. I pasti già registrati si possono correggere o eliminare anche dallo storico della giornata.'],
+    ['Piano settimanale', 'La modalità iniziale associa la dieta ai giorni da lunedì a domenica. Scegli la data di riferimento e aggiungi i pasti, modifica l’ordine o copia tutti i pasti di un giorno verso più giorni. Importa piano accetta un JSON e mostra un’anteprima. Puoi aggiungere i pasti al piano esistente o sostituirlo dalla data scelta. Svuota piano rimuove i pasti previsti da quella data; quelli registrati restano nel diario.'],
+    ['Piano personalizzato', 'Nella scheda Piano settimanale o Piano personalizzato, scegli la modalità Personalizzata e premi Applica modalità dalla data desiderata. Crea tipologie di giornata, come Allenamento, Cardio e Riposo, e aggiungi i pasti a ciascuna. In Assegna le giornate indica quale tipologia seguire per ogni data e salva. Puoi anche assegnare il tipo di giornata direttamente dal diario.', 'Il formato JSON meal-plan-custom permette di importare tipologie e, facoltativamente, assegnazioni a date esplicite. Puoi aggiungere o sostituire il piano. I giorni ancora da assegnare vengono segnalati nella lista della spesa.'],
+    ['Alimenti, porzioni e preferiti', 'Usa quantità e unità separate, scegliendo g, kg, ml, l o pz. Quando cambi la quantità in un’unità compatibile, FitLog ricalcola i nutrienti già disponibili in proporzione. Per esempio, 100 g di pasta con 70 g di carboidrati diventano 84 g di carboidrati a 120 g di pasta.', 'Puoi salvare un pasto nei preferiti o nelle ricette, riusarlo scegliendo il numero di porzioni oppure copiare un pasto passato. Le quantità strutturate e i valori nutrizionali vengono scalati quando cambi il numero di porzioni.'],
+    ['Lista della spesa', 'Seleziona una qualsiasi data della settimana. FitLog usa il piano valido per ciascun giorno, comprese le modifiche occasionali, ed esclude i pasti saltati o rimossi. Le quantità compatibili dello stesso alimento si sommano. Per esempio, 40 g e 60 g di avena diventano 100 g. I prodotti sono raggruppati automaticamente per categoria e le spunte sono salvate per settimana.', 'In Quantità da verificare trovi gli alimenti con porzioni incerte e le descrizioni dei pasti privi di dettagli. Nel menu ⋯ usa Specifica nome e quantità per risolvere tutte le occorrenze della stessa voce da questa settimana in poi. Se inserisci 200 g per due occorrenze di verdure a piacere, la lista avrà 400 g. Puoi correggere la risoluzione, riportarla da verificare o eliminare una singola occorrenza per la settimana.', 'Usa Aggiungi voce per prodotti extra. I nuovi campi partono da 1 pz. Scegli Una tantum o Ricorrente ogni settimana. Le voci ricorrenti compaiono anche nelle settimane successive, con spunte indipendenti. Dal menu puoi correggerle o interromperle dalla settimana selezionata.']],
+  ['progressi', 'Progressi', 'Esplora durata, volume e record degli allenamenti.',
+    ['Filtri e lettura dei grafici', 'Scegli il periodo corrente della settimana, del mese, dell’anno o un intervallo personalizzato. Filtra per tipologia di allenamento. Il raggruppamento iniziale è per sessione; puoi scegliere anche settimana e mese. I valori sulle tacche verticali sono interi, mentre l’etichetta del punto e Dati del grafico mantengono i decimali quando presenti.'],
+    ['Misure dell’allenamento', 'Durata indica il tempo delle sessioni. Volume con carico somma kg × ripetizioni delle serie registrate. Per esempio, 50 kg × 8 ripetizioni contribuiscono 400 kg × rip. Ripetizioni a corpo libero conta quelle degli esercizi a ripetizioni o senza carico; tempo degli esercizi somma la durata delle serie a tempo e distanza. Distanza somma i km, mentre Giri di circuito somma i giri inseriti.', 'Per un circuito configurato come Un giro da ripetere, le misure del giro vengono moltiplicate per il numero di giri. Per esempio, 3 giri con 10 piegamenti e 15 squat producono 75 ripetizioni.'],
+    ['Record personale', 'Seleziona un esercizio. Il record considera tutto lo storico della misura selezionata e il filtro per tipologia. Per gli esercizi con carico vince il peso maggiore; a parità di kg vince il numero maggiore di ripetizioni. Per esempio, 8 kg × 8 ripetizioni supera 8 kg × 6. Per il corpo libero, gli esercizi a tempo e quelli a distanza conta rispettivamente il massimo di ripetizioni, durata o km.', 'Il grafico della migliore serie giornaliera usa lo stesso criterio e mostra le giornate del periodo selezionato.']],
+  ['agenda', 'Agenda', 'Organizza gli appuntamenti e trasferiscili al calendario.',
+    ['Inserimento e gestione', 'Inserisci titolo, data, ora, luogo facoltativo e note, quindi premi Salva appuntamento. Gli appuntamenti sono divisi tra prossimi e passati. Dal menu ⋯ puoi correggerli o eliminarli. I prossimi tre compaiono anche in Oggi.'],
+    ['Esportazione ICS', 'Nel menu di un appuntamento scegli Esporta ICS per scaricare il file. Aprilo con il calendario del telefono o del computer per importare l’evento nella relativa applicazione.']],
+  ['dati', 'Dati', 'Salva, esporta e ripristina una copia del diario.',
+    ['Backup JSON', 'Premi Backup JSON per scaricare una copia completa. Include schede e sessioni di allenamento, eventuale bozza e timer, programma settimanale, pesate, diario alimentare, piano settimanale e personalizzato, tipologie e assegnazioni delle giornate, preferiti, lista della spesa con spunte e voci ricorrenti, quantità risolte e appuntamenti.'],
+    ['Ripristino', 'In Ripristina da backup scegli un file JSON creato da FitLog. Dopo la conferma il file sostituisce i dati locali. Puoi usarlo anche per trasferire il diario a un altro browser o dispositivo. Conserva una copia su un percorso che saprai ritrovare.'],
+    ['Esportazione CSV', 'Usa Esporta CSV per consultare i dati registrati in un foglio di calcolo. Per il ripristino completo del diario usa il backup JSON.'],
+    ['Promemoria di backup', 'FitLog registra quando viene avviato l’ultimo export. Dopo sette giorni dal primo cambiamento o dall’ultimo export, se ci sono modifiche da conservare, mostra una richiesta quando l’app è visibile. Puoi esportare subito oppure scegliere Ricordamelo domani.']]
+];
 function info() {
-  const sections = [
-    ['oggi', 'Oggi', 'Consulta le ultime attività, l’ultima pesata e le calorie registrate oggi. Se hai una sessione in corso, puoi riprenderla da qui.'],
-    ['allenamenti', 'Allenamenti', 'Nel Programma settimanale assegna le schede ai giorni, copiale in altri giorni o avvia la sessione prevista. Puoi anche registrare un allenamento passato. Le serie con dati contano al salvataggio.'],
-    ['peso', 'Peso', 'Inserisci data e peso. Scegli il periodo del grafico e tocca un punto per leggere la pesata.',
-      'La media mobile attenua le oscillazioni quotidiane e aiuta a leggere la tendenza del peso. Con una finestra di 7 giorni, per ogni pesata FitLog calcola la media delle misure di quel giorno e dei sei precedenti. La durata della finestra segue il periodo selezionato.',
-      'Per esempio, se negli ultimi sette giorni hai registrato 74,0 kg, 74,6 kg e 74,3 kg, la media è 74,3 kg. I giorni senza pesata restano fuori dal calcolo. A ogni nuova pesata la finestra avanza e le misure troppo vecchie escono dalla media.'],
-    ['alimentazione', 'Alimentazione', 'Imposta i pasti nel Piano settimanale. Durante l’importazione puoi aggiungerli al piano esistente oppure sostituirlo da una data. Usa Svuota piano per rimuovere i pasti previsti senza caricare un nuovo file.',
-      'Nel Diario giornaliero puoi confermare i pasti, saltarli o modificarli solo per il giorno scelto oppure da quella data in poi.',
-      'In Lista della spesa scegli una settimana e spunta ciò che hai acquistato. FitLog somma le quantità compatibili e mostra a parte le voci da verificare.'],
-    ['progressi', 'Progressi', 'Scegli le date da mostrare, poi la misura e il raggruppamento. Tocca un punto per leggerne i dati. Per i circuiti, 3 giri con 10 piegamenti e 15 squat per giro fanno 75 ripetizioni. Usa «Un giro da ripetere» se registri il contenuto di un solo giro.'],
-    ['dati', 'Dati', 'Il diario è salvato in questo browser. Esporta un backup JSON per ripristinarlo o spostarlo su un altro dispositivo. Il ripristino sostituisce i dati presenti. Il CSV serve per consultare i dati in un foglio di calcolo. Dopo il primo caricamento l’app può funzionare offline.']
-  ];
-  return `${intro('Info', 'Come usare il diario FitLog.')}<div class="grid">${installCard()}${sections.map(([key, title, ...paragraphs]) =>
-    `<section class="card"><h2>${title}</h2>${paragraphs.map(text => `<p>${text}</p>`).join('')}${link('Apri ' + title, key, 'secondary')}</section>`).join('')}</div>${importHelp()}`;
+  return `${intro('Info', 'Come usare il diario FitLog.')}<div class="grid">${installCard()}${infoSections.filter(([key]) => key !== 'install').map(([key, title, description]) =>
+    `<section class="card info-card"><h2>${title}</h2><p>${description}</p><div class="actions info-actions">
+      ${button('Approfondisci', 'open-info', key)}<a class="button secondary" href="#${key}" aria-label="Apri ${esc(title)}">Apri</a></div></section>`).join('')}</div>${importHelp()}`;
 }
 
 function download(filename, contents, type) {
@@ -965,30 +1181,46 @@ function download(filename, contents, type) {
 
 const normalizeName = name => name.trim().toLocaleLowerCase('it-IT');
 const importNumber = (value, unit) => value === null ? '' : `${fmt.format(value)} ${unit}`;
+const isCustomMealImport = draft => draft.type === 'meal-plan' && !Array.isArray(draft.data);
 
 function importDays(draft) {
-  return draft.data.filter(entry => entry.meals.length).map(entry => {
-    const index = DAYS.indexOf(entry.day);
-    const date = nextDate(draft.date, (index - weekday(draft.date) + 7) % 7);
-    const used = new Set(draft.mode === 'replace' ? [] : planRows(date).map(row => normalizeName(row.meal.name)));
+  const custom = isCustomMealImport(draft);
+  const entries = custom ? draft.data.dayTypes : draft.data.filter(entry => entry.meals.length);
+  return entries.map(entry => {
+    const index = custom ? weekday(draft.date) : DAYS.indexOf(entry.day);
+    const date = custom ? draft.date : nextDate(draft.date, (index - weekday(draft.date) + 7) % 7);
+    const existingType = custom ? state.mealDayTypes.find(type => normalizeName(type.name) === normalizeName(entry.name)) : null;
+    const existingMeals = custom ? mealsForDate(state.mealPlan, date, undefined, existingType?.id ?? '') : planRows(date);
+    const used = new Set(draft.mode === 'replace' ? [] : existingMeals.map(row => normalizeName(row.meal.name)));
     const duplicates = [];
     for (const meal of entry.meals) {
       const name = normalizeName(meal.name);
       if (used.has(name)) duplicates.push(meal.name);
       used.add(name);
     }
-    return { date, index, meals: entry.meals, duplicates: [...new Set(duplicates)] };
+    return { date, index, typeName: custom ? entry.name : null, existingType, meals: entry.meals, duplicates: [...new Set(duplicates)] };
   });
 }
 
 function previewMealPlan(draft) {
   const groups = importDays(draft);
+  const custom = isCustomMealImport(draft);
+  const modeName = custom ? 'personalizzata' : 'settimanale';
+  const futureMode = state.mealPlanModes.filter(item => item.id > draft.date).sort((a, b) => a.id.localeCompare(b.id))[0];
+  const assignments = custom ? draft.data.assignments : [];
+  const assignmentPreview = custom ? (assignments.length ? `<section class="entry"><h3>Assegnazioni alle date</h3>
+    ${assignments.map(item => `<p>${dateLabel(item.date)} · ${esc(item.dayType)}${item.date < draft.date ? ' · Precedente alla data di validità' : ''}</p>`).join('')}</section>` :
+    '<p>Nessuna data nel file. Potrai assegnare le tipologie nel programma personalizzato.</p>') : '';
   const summary = draft.mode === 'replace' ?
-    `<p class="import-warning">Dal ${dateLabel(draft.date)} il nuovo piano sostituirà quello esistente. I giorni assenti dal file resteranno vuoti e i pasti già registrati resteranno nel diario.</p>` :
+    `<p class="import-warning">Dal ${dateLabel(draft.date)} il nuovo piano sostituirà quello ${modeName === 'personalizzata' ? 'personalizzato' : 'settimanale'} esistente. I pasti già registrati resteranno nel diario. ${custom ?
+      'Le assegnazioni future a tipologie assenti dal file saranno rimosse.' : 'I giorni assenti dal file resteranno vuoti.'}</p>` :
     '<p>I pasti importati verranno aggiunti a quelli già previsti.</p>';
-  return summary + groups.map(({ date, index, meals, duplicates }) => `<section class="entry">
-    <h3>${weekdays[index]} · da ${dateLabel(date)}</h3>
-    ${duplicates.length ? `<p class="import-warning">Pasti con nome già presente per questo giorno: ${esc(duplicates.join(', '))}. Verranno aggiunti come voci separate.</p>` : ''}
+  return `<p>Modalità ${modeName} dal ${dateLabel(draft.date)}.${futureMode ? ` Prossimo cambio programmato: ${dateLabel(futureMode.id)}.` : ''}</p>` + summary +
+    groups.map(({ date, index, typeName, existingType, meals, duplicates }) => `<section class="entry">
+    <h3>${custom ? esc(typeName) : weekdays[index]} · da ${dateLabel(date)}</h3>
+    ${custom && existingType ? '<small>Tipologia già presente: verrà riutilizzata.</small>' : ''}
+    ${!meals.length ? empty('Nessun pasto previsto per questa tipologia.') : ''}
+    ${duplicates.length ? `<p class="import-warning">Pasti con nome già presente: ${esc(duplicates.join(', '))}. Verranno aggiunti come voci separate.</p>` : ''}
     ${meals.map(meal => `<div class="import-preview-entry"><strong>${esc(meal.name)}</strong>
       <small> · ${mealCalories({ ...meal, manual: meal.kcal })}</small>
       ${meal.note ? `<p class="meal-note">${esc(meal.note)}</p>` : ''}
@@ -996,7 +1228,7 @@ function previewMealPlan(draft) {
         const values = [importNumber(item.kcal, 'kcal'), importNumber(item.protein, 'g proteine'),
           importNumber(item.carbs, 'g carboidrati'), importNumber(item.fat, 'g grassi')].filter(Boolean);
         return `<li>${esc(foodLabel(item))}${values.length ? ` · ${values.join(' · ')}` : ''}</li>`;
-      }).join('')}</ul>` : ''}</div>`).join('')}</section>`).join('');
+      }).join('')}</ul>` : ''}</div>`).join('')}</section>`).join('') + assignmentPreview;
 }
 
 function previewRoutine(data, warning) {
@@ -1060,19 +1292,43 @@ function importPanel(type) {
 
 function saveImportedFile(draft, date) {
   if (draft.type === 'meal-plan') {
+    const custom = isCustomMealImport(draft);
     const groups = importDays({ ...draft, date });
-    const slots = groups.flatMap(({ date, index, meals }) => {
-      const firstOrder = draft.mode === 'replace' ? 0 : nextMealOrder(date);
+    const importedTypes = new Map();
+    const slots = groups.flatMap(({ date, index, typeName, existingType, meals }) => {
+      let dayType;
+      if (custom) {
+        const type = existingType ?? { id: id(), name: typeName };
+        if (!existingType) state.mealDayTypes.push(type);
+        dayType = type.id;
+        importedTypes.set(typeName, dayType);
+      }
+      const current = custom ? mealsForDate(state.mealPlan, date, undefined, dayType) : planRows(date);
+      const firstOrder = draft.mode === 'replace' ? 0 : current.reduce((max, row) => Math.max(max, row.order + 1), 0);
       return meals.map(({ name, note, kcal, items }, position) => {
-        const slot = { id: id(), weekday: index, versions: [] };
+        const slot = { id: id(), weekday: index, versions: [], ...(custom ? { dayType } : {}) };
         const meal = { id: id(), name, note, manual: kcal, items: items.map(item => ({ ...item, id: id() })) };
         setPlannedVersion(slot, date, meal, firstOrder + position);
         return slot;
       });
     });
-    if (draft.mode === 'replace') clearMealPlanFrom(state.mealPlan, state.foods, date);
+    if (draft.mode === 'replace') {
+      clearMealPlanFrom(state.mealPlan.filter(slot => Boolean(slot.dayType) === custom), state.foods, date);
+      if (custom) {
+        const included = new Set(importedTypes.values());
+        state.mealDayAssignments = state.mealDayAssignments.filter(item => item.id < date || included.has(item.dayType));
+      }
+    }
     state.mealPlan = state.mealPlan.concat(slots);
-    nutritionDate = groups.map(group => group.date).sort()[0];
+    if (planMode(date) !== (custom ? 'custom' : 'weekly')) {
+      remove(state.mealPlanModes, date);
+      state.mealPlanModes.push({ id: date, mode: custom ? 'custom' : 'weekly' });
+    }
+    if (custom) {
+      for (const assignment of draft.data.assignments) assignMealDay(assignment.date, importedTypes.get(assignment.dayType));
+      planType = importedTypes.values().next().value;
+    }
+    nutritionDate = custom ? date : groups.map(group => group.date).sort()[0];
     planDay = weekday(nutritionDate);
     fileImport = null;
     return saveAndRender(`Piano ${draft.mode === 'replace' ? 'sostituito' : 'importato'}. ${slots.length} ${slots.length === 1 ? 'pasto aggiunto' : 'pasti aggiunti'}.`);
@@ -1135,7 +1391,9 @@ function copyMeal(source, portions = 1) {
 }
 function openPlanEditor(mode, date, slot, source) {
   mealEdit = foodEdit = '';
-  planEditor = { mode, date, slot, scope: 'day', meal: source ? copyMeal(source) : baseMeal() };
+  planEditor = { mode, date, slot, dayType: slot?.dayType ?? (mode === 'weekly' && planMode(nutritionDate) === 'custom' ? selectedPlanType()?.id : undefined),
+    scope: 'day', meal: source ? copyMeal(source) : baseMeal() };
+  planEditor.meal.items = planEditor.meal.items.map(editableFoodPortion);
   render();
   $('#plan-meal-form [name=name]')?.focus();
 }
@@ -1149,8 +1407,8 @@ function confirmPlanMeals(key) {
 }
 
 function movePlanMeal(key, offset) {
-  const date = chosenPlanDate();
-  const rows = planRows(date);
+  const date = editorDate();
+  const rows = editorRows(date);
   const index = rows.findIndex(row => row.slot.id === key);
   if (index < 0 || !rows[index + offset]) return;
   const [row] = rows.splice(index, 1);
@@ -1212,6 +1470,7 @@ function submitPlanMeal(fields, operation) {
     const source = planSources(date).find(([key]) => key === value('source'));
     if (!source) return notify('Scegli un pasto da copiare.');
     planEditor.meal = copyMeal(source[1]);
+    planEditor.meal.items = planEditor.meal.items.map(editableFoodPortion);
   } else if (operation === 'add' || operation.startsWith('remove-')) {
     if (operation === 'add') edited.items.push({ id: id(), name: '', kcal: null, protein: null, carbs: null, fat: null });
     else edited.items.splice(Number(operation.slice(7)), 1);
@@ -1230,12 +1489,14 @@ function submitPlanMeal(fields, operation) {
       }
       if (logged) Object.assign(logged, copyMeal(edited), { id: logged.id, planSlot: slot.id });
     } else {
-      const target = slot ?? { id: id(), weekday: weekday(date), versions: [] };
-      setRecurringMeal(target, date, edited, plannedVersion(target, date)?.order ?? nextMealOrder(date));
+      const target = slot ?? { id: id(), weekday: weekday(date), versions: [],
+        ...(planEditor.dayType ? { dayType: planEditor.dayType } : {}) };
+      const nextOrder = editorRows(date).reduce((max, row) => Math.max(max, row.order + 1), 0);
+      setRecurringMeal(target, date, edited, plannedVersion(target, date)?.order ?? nextOrder);
       if (!slot) state.mealPlan.push(target);
     }
     planEditor = null;
-    return saveAndRender(mode === 'weekly' || scope === 'onward' ? 'Piano settimanale aggiornato.' : 'Modifica salvata per il giorno selezionato.');
+    return saveAndRender(mode === 'weekly' || scope === 'onward' ? 'Piano alimentare aggiornato.' : 'Modifica salvata per il giorno selezionato.');
   }
   planEditor.scope = scope;
   render();
@@ -1292,9 +1553,23 @@ view.addEventListener('click', async event => {
   if (!trigger) return;
   const { action, key } = trigger.dataset;
   if (action === 'install-app') return installApp(trigger);
+  if (action === 'open-info') {
+    const section = infoSections.find(row => row[0] === key);
+    if (!section) return;
+    $('#info-title').textContent = section[1];
+    $('#info-content').innerHTML = section.slice(3).map(([title, ...paragraphs]) =>
+      `<section><h3>${esc(title)}</h3>${paragraphs.map(paragraph => `<p>${esc(paragraph)}</p>`).join('')}</section>`).join('');
+    $('#info-dialog').showModal();
+    return;
+  }
+  if (action === 'export-appointment') {
+    const appointment = state.appointments.find(item => item.id === key);
+    if (appointment) exportAppointment(appointment);
+    return;
+  }
   if (action === 'copy-import-prompt') return copyImportPrompt(key, trigger);
   if (action === 'download-import-example') {
-    const format = key === 'workout-program' ? workoutProgramExample : importFormats[key];
+    const format = key === 'workout-program' ? workoutProgramExample : key === 'meal-plan-custom' ? customMealPlanExample : importFormats[key];
     return download(format.filename, JSON.stringify(format.example, null, 2) + '\n', 'application/json');
   }
   if (!writable && !['export-json', 'export-csv'].includes(action)) return notify('Archiviazione locale non disponibile.');
@@ -1302,6 +1577,35 @@ view.addEventListener('click', async event => {
   const template = state.routines.find(row => row.id === key);
   const item = activeWorkout();
   switch (action) {
+    case 'open-today-program':
+      programDate = day();
+      workoutEditor = '';
+      location.hash = 'allenamenti';
+      return;
+    case 'edit-appointment':
+      appointmentEdit = key;
+      render();
+      return $('#appointment-form [name=title]')?.focus();
+    case 'cancel-appointment':
+      appointmentEdit = '';
+      return render();
+    case 'delete-appointment':
+      if (!await confirmAction(trigger, 'Eliminare l’appuntamento?', 'Elimina', 'L’appuntamento verrà rimosso dall’agenda.')) return;
+      remove(state.appointments, key);
+      if (appointmentEdit === key) appointmentEdit = '';
+      return saveAndRender('Appuntamento eliminato.');
+    case 'open-today-diary':
+      nutritionDate = day();
+      nutritionTab = 'diary';
+      mealEdit = foodEdit = '';
+      planEditor = null;
+      location.hash = 'alimentazione';
+      return;
+    case 'toggle-exercise':
+      if (expandedExercises.has(key)) expandedExercises.delete(key);
+      else expandedExercises.add(key);
+      render();
+      return;
     case 'open-file-import':
       fileImport = { type: key, date: key === 'meal-plan' ? nutritionDate : day(), mode: 'append', data: null, error: '' };
       planEditor = null;
@@ -1320,6 +1624,7 @@ view.addEventListener('click', async event => {
     }
     case 'past': return openDraft(draftFrom());
     case 'resume':
+      expandedExercises.clear();
       workoutEditor = 'draft';
       if (page() === 'allenamenti') return render();
       location.hash = 'allenamenti';
@@ -1356,6 +1661,7 @@ view.addEventListener('click', async event => {
     case 'new-program-routine':
     case 'edit-routine':
     case 'make-routine':
+      expandedExercises.clear();
       assignNewRoutine = action === 'new-program-routine';
       routine = template ? structuredClone(template) : draftFrom(action === 'make-routine' ? saved : null);
       workoutEditor = 'routine';
@@ -1398,6 +1704,7 @@ view.addEventListener('click', async event => {
     case 'add-exercise':
       item.exercises.push({ id: id(), name: '', group: '', rest: 0,
         metric: item.type === 'Cardio' ? 'distance' : 'load', sets: [baseSet()] });
+      expandedExercises.add(item.exercises.at(-1).id);
       break;
     case 'add-set': {
       const [exercise] = findSet(trigger, item);
@@ -1413,6 +1720,7 @@ view.addEventListener('click', async event => {
     case 'remove-exercise': {
       const [exercise] = findSet(trigger, item);
       remove(item.exercises, exercise.id);
+      expandedExercises.delete(exercise.id);
       break;
     }
     case 'edit-weight':
@@ -1451,7 +1759,7 @@ view.addEventListener('click', async event => {
       const week = trigger.closest('[data-week]').dataset.week;
       const previous = manualItemsForWeek(state.shoppingChecks, week).find(item => item.id === key);
       if (action === 'edit-shopping-item' && !previous) return;
-      shoppingEditor = { ...previous, week, manual: true };
+      shoppingEditor = { quantity: 1, unit: 'pz', ...previous, week, manual: true };
       render();
       return $('#shopping-resolution [name="name"]')?.focus();
     }
@@ -1493,10 +1801,10 @@ view.addEventListener('click', async event => {
       render();
       return view.querySelector(`[data-action="pick-plan-day"][data-key="${key}"]`)?.focus();
     case 'new-plan-meal':
-      return openPlanEditor('weekly', chosenPlanDate());
+      return openPlanEditor('weekly', editorDate());
     case 'edit-weekly-plan': {
-      const date = chosenPlanDate();
-      const row = planRows(date).find(candidate => candidate.slot.id === key);
+      const date = editorDate();
+      const row = editorRows(date).find(candidate => candidate.slot.id === key);
       if (row) return openPlanEditor('weekly', date, row.slot, row.meal);
       return;
     }
@@ -1517,15 +1825,24 @@ view.addEventListener('click', async event => {
       setDailySkip(ensureNutrition(), key, !row.skipped);
       return saveAndRender(row.skipped ? 'Pasto ripristinato.' : 'Pasto segnalato come saltato.');
     }
+    case 'delete-daily-plan': {
+      const row = dailyPlanRows().find(candidate => candidate.slot.id === key);
+      if (!row || row.logged || !await confirmAction(trigger, 'Eliminare il pasto di oggi?', 'Elimina',
+        `Il pasto verrà rimosso dalla giornata del ${dateLabel(nutritionDate)}.`)) return;
+      removeDailyMeal(ensureNutrition(), key);
+      return saveAndRender('Pasto rimosso dalla giornata.');
+    }
     case 'plan-move-up':
     case 'plan-move-down':
       return movePlanMeal(key, action === 'plan-move-up' ? -1 : 1);
+    case 'delete-recurring-plan':
     case 'remove-plan-meal': {
-      const date = chosenPlanDate();
-      const row = planRows(date).find(candidate => candidate.slot.id === key);
+      const daily = action === 'delete-recurring-plan';
+      const date = daily ? nutritionDate : editorDate();
+      const row = (daily ? dailyPlanRows() : editorRows(date)).find(candidate => candidate.slot.id === key);
       if (!row || !await confirmAction(trigger, 'Rimuovere il pasto dal piano?', 'Rimuovi',
         `Il pasto verrà rimosso dal piano a partire dal ${dateLabel(date)}. I pasti già registrati resteranno nel diario.`)) return;
-      setRecurringMeal(row.slot, date, null, row.order);
+      clearMealPlanFrom([row.slot], state.foods, date);
       planEditor = null;
       return saveAndRender('Pasto rimosso dal piano settimanale.');
     }
@@ -1568,7 +1885,7 @@ view.addEventListener('click', async event => {
       remove(state.favorites, key);
       return saveAndRender('Preferito eliminato.');
     case 'export-json':
-      return download(`fitlog-${day()}.json`, JSON.stringify(state, null, 2), 'application/json');
+      return exportBackup();
     case 'export-csv': return exportCsv();
     default: return;
   }
@@ -1602,11 +1919,49 @@ function readWorkoutInput(target) {
   if (workoutEditor === 'draft') persist();
 }
 
+const portionReferences = new WeakMap();
+function adjustFoodPortion(target) {
+  const form = target.closest('#food-form, #plan-meal-form');
+  if (!form) return;
+  const match = target.name?.match(/^(?:item-)?(quantity|unit|kcal|protein|carbs|fat)(-\d+)?$/);
+  if (!match) return;
+  const [, key, suffix = ''] = match;
+  const names = ['kcal', 'protein', 'carbs', 'fat'];
+  const nutrientField = name => form.elements[(suffix ? 'item-' : '') + name + suffix];
+  const quantityField = form.elements['quantity' + suffix];
+  const unitField = form.elements['unit' + suffix];
+  if (!quantityField || !unitField) return;
+  const units = { g: ['mass', 1], kg: ['mass', 1000], ml: ['volume', 1], l: ['volume', 1000], pz: ['count', 1] };
+  const portion = (amount, unit) => amount > 0 && units[unit] ? { family: units[unit][0], quantity: amount * units[unit][1] } : null;
+  const current = portion(Number(quantityField.value), unitField.value);
+  let references = portionReferences.get(quantityField);
+  if (!references) {
+    const initial = portion(Number(quantityField.defaultValue), [...unitField.options].find(option => option.defaultSelected)?.value);
+    references = Object.fromEntries(names.map(name => [name, { portion: initial, value: number(nutrientField(name).defaultValue) }]));
+    portionReferences.set(quantityField, references);
+  }
+  if (names.includes(key)) {
+    references[key] = { portion: current, value: number(target.value) };
+    return;
+  }
+  if (!current) return;
+  for (const name of names) {
+    const reference = references[name];
+    const field = nutrientField(name);
+    if (!reference.portion) references[name] = { portion: current, value: number(field.value) };
+    else if (reference.value !== null && reference.portion.family === current.family) {
+      field.value = Number((reference.value * current.quantity / reference.portion.quantity).toPrecision(12));
+    }
+  }
+}
+
 view.addEventListener('input', ({ target }) => {
+  adjustFoodPortion(target);
   if (target.closest('#workout-form') && target.matches('input:not([type=checkbox]), textarea')) readWorkoutInput(target);
 });
 
 view.addEventListener('change', ({ target }) => {
+  if (target.name?.startsWith('unit')) adjustFoodPortion(target);
   if (target.id === 'shopping-date' && target.value) {
     shoppingDate = target.value;
     shoppingEditor = null;
@@ -1626,6 +1981,7 @@ view.addEventListener('change', ({ target }) => {
     else items.delete(target.dataset.shoppingItem);
     week.items = [...items];
     removeEmptyShoppingWeek(week);
+    $('#shopping-remaining').textContent = `${view.querySelectorAll('[data-shopping-item]:not(:checked)').length} voci da acquistare`;
     persist();
     return;
   }
@@ -1660,6 +2016,16 @@ view.addEventListener('change', ({ target }) => {
     planDay = null;
     editMeal('');
   }
+  if (target.id === 'plan-day-type') {
+    planType = target.value;
+    planEditor = null;
+    render();
+  }
+  if (target.id === 'daily-meal-type') {
+    assignMealDay(nutritionDate, target.value);
+    planEditor = null;
+    saveAndRender('Giornata aggiornata.');
+  }
   if (target.id === 'program-date' && target.value) {
     programDate = target.value;
     render();
@@ -1679,6 +2045,11 @@ view.addEventListener('change', ({ target }) => {
     showWeightCalories = target.checked;
     render();
     $('#show-calories').focus();
+  }
+  if (target.id === 'show-calorie-average') {
+    showCalorieAverage = target.checked;
+    render();
+    $('#show-calorie-average').focus();
   }
   if (target.dataset.graphPeriod) {
     const key = target.dataset.graphPeriod;
@@ -1709,6 +2080,41 @@ view.addEventListener('submit', async event => {
     return;
   }
   if (!writable) return notify('Archiviazione locale non disponibile.');
+  if (form.id === 'appointment-form') {
+    const title = clean(value('title'));
+    if (!title) return notify('Inserisci il titolo dell’appuntamento.');
+    const item = { id: appointmentEdit || id(), title, date: value('date'), time: value('time'), place: clean(value('place')), note: clean(value('note')) };
+    remove(state.appointments, item.id);
+    state.appointments.push(item);
+    appointmentEdit = '';
+    return saveAndRender('Appuntamento salvato.');
+  }
+  if (form.id === 'meal-plan-mode') {
+    remove(state.mealPlanModes, nutritionDate);
+    state.mealPlanModes.push({ id: nutritionDate, mode: value('mode') });
+    planEditor = null;
+    fileImport = null;
+    return saveAndRender('Modalità del piano aggiornata.');
+  }
+  if (form.id === 'new-meal-day-type' || form.id === 'rename-meal-day-type') {
+    const name = clean(value('name'));
+    if (!name) return notify('Inserisci il nome della giornata.');
+    const existing = form.id === 'rename-meal-day-type' ? selectedPlanType() : null;
+    if (existing) existing.name = name;
+    else {
+      planType = id();
+      state.mealDayTypes.push({ id: planType, name });
+    }
+    return saveAndRender('Tipologia di giornata salvata.');
+  }
+  if (form.id === 'assign-meal-week') {
+    const start = bucket(nutritionDate, 'week');
+    for (let index = 0; index < 7; index++) {
+      const date = nextDate(start, index);
+      if (planMode(date) === 'custom') assignMealDay(date, value('assignment-' + date));
+    }
+    return saveAndRender('Assegnazioni salvate.');
+  }
   if (form.id === 'shopping-resolution' && shoppingEditor) {
     const name = clean(value('name'));
     const { quantity, unit } = readPortion(fields);
@@ -1768,6 +2174,9 @@ view.addEventListener('submit', async event => {
     const draft = fileImport;
     const date = value('import-date');
     const mode = value('import-mode') === 'replace' ? 'replace' : 'append';
+    if (isCustomMealImport(draft) && draft.data.assignments.some(item => item.date < date)) {
+      return notify('Scegli una data di validità uguale o precedente alla prima assegnazione.');
+    }
     if (draft.type === 'meal-plan' && mode === 'replace') {
       if (!await confirmAction(event.submitter ?? form.querySelector('button[type="submit"]'),
         'Sostituire il piano alimentare?', 'Sostituisci piano',
@@ -1782,7 +2191,8 @@ view.addEventListener('submit', async event => {
       'Svuotare il piano alimentare?', 'Svuota piano',
       `I pasti previsti dal ${dateLabel(date)} verranno rimossi. I pasti registrati resteranno nel diario.`)) return;
     if (!form.isConnected) return;
-    if (!clearMealPlanFrom(state.mealPlan, state.foods, date)) return notify('Nessun pasto previsto da rimuovere da questa data.');
+    const custom = planMode(nutritionDate) === 'custom';
+    if (!clearMealPlanFrom(state.mealPlan.filter(slot => Boolean(slot.dayType) === custom), state.foods, date)) return notify('Nessun pasto previsto da rimuovere da questa data.');
     nutritionDate = date;
     planDay = null;
     planEditor = null;
@@ -1882,6 +2292,9 @@ view.addEventListener('submit', async event => {
       await writes.catch(() => {});
       await storage.write(backup);
       state = backup;
+      appointmentEdit = '';
+      shoppingEditor = null;
+      planType = '';
       fileImport = null;
       routine = null;
       assignNewRoutine = false;
@@ -1957,6 +2370,16 @@ function repositionOverlays() {
 view.addEventListener('toggle', event => {
   if (event.target.matches('.action-menu[open]')) positionMenu(event.target);
 }, true);
+view.addEventListener('invalid', event => {
+  const content = event.target.closest('.exercise-content[hidden]');
+  if (!content) return;
+  const section = content.closest('[data-exercise]');
+  expandedExercises.add(section.dataset.exercise);
+  content.hidden = false;
+  const toggle = section.querySelector('[data-action="toggle-exercise"]');
+  toggle.setAttribute('aria-expanded', 'true');
+  toggle.textContent = 'Comprimi';
+}, true);
 window.addEventListener('resize', repositionOverlays);
 window.addEventListener('scroll', repositionOverlays, { passive: true });
 window.visualViewport?.addEventListener('resize', repositionOverlays);
@@ -2016,10 +2439,14 @@ async function start() {
   $('#today').textContent = new Intl.DateTimeFormat('it-IT', { dateStyle: 'full' }).format(new Date());
   try {
     storage = await openStorage();
-    state = await storage.read();
+    state = { ...initialState(), ...await storage.read() };
     state.mealPlan ??= [];
     state.shoppingChecks ??= [];
     state.workoutProgram ??= [];
+    if (state.backupStatus.firstChange === null && [state.workouts, state.weights, state.foods, state.mealPlan, state.routines, state.shoppingChecks].some(rows => rows.length)) {
+      state.backupStatus.firstChange = state.backupStatus.lastChange = Date.now();
+      persist(false);
+    }
   } catch {
     writable = false;
     notify('Archiviazione locale non disponibile in questo browser.');
@@ -2032,6 +2459,9 @@ async function start() {
   ready = true;
   render();
   setInterval(updateWorkoutClock, 250);
+  checkBackupReminder();
+  setInterval(checkBackupReminder, 60000);
+  document.addEventListener('visibilitychange', checkBackupReminder);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 

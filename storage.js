@@ -2,7 +2,8 @@ import { PORTION_UNITS } from './shopping-list.js';
 
 export const initialState = () => ({
   version: 1, workouts: [], routines: [], weights: [], foods: [], favorites: [], mealPlan: [], workoutProgram: [], shoppingChecks: [],
-  draft: null, timer: null
+  draft: null, timer: null, mealPlanModes: [], mealDayTypes: [], mealDayAssignments: [], appointments: [],
+  backupStatus: { lastExport: null, firstChange: null, lastChange: null, snoozeUntil: null }
 });
 
 export async function openStorage() {
@@ -57,6 +58,7 @@ const meal = value => entry(value, item => string(item.name) && optional(item.ma
   list(item.items, food) && (item.note === undefined || string(item.note)) &&
   (item.planSlot === undefined || string(item.planSlot)));
 const plannedSlot = value => entry(value, slot => Number.isInteger(slot.weekday) && slot.weekday >= 0 && slot.weekday <= 6 &&
+  (slot.dayType === undefined || (string(slot.dayType) && Boolean(slot.dayType))) &&
   Array.isArray(slot.versions) && slot.versions.length > 0 &&
   slot.versions.every(version => object(version) && date(version.date) && number(version.order) && optional(version.meal, meal)) &&
   new Set(slot.versions.map(version => version.date)).size === slot.versions.length);
@@ -64,7 +66,8 @@ const programSlot = value => entry(value, slot =>
   Number.isInteger(slot.weekday) && slot.weekday >= 0 && slot.weekday <= 6 && string(slot.routineId) && Boolean(slot.routineId));
 const diary = value => entry(value, row => date(row.date) && optional(row.manual, number) && list(row.meals, meal) &&
   (row.planOverrides === undefined || list(row.planOverrides, item => entry(item, override =>
-    optional(override.meal, meal) && typeof override.skipped === 'boolean'))) &&
+    optional(override.meal, meal) && typeof override.skipped === 'boolean' &&
+    (override.removed === undefined || typeof override.removed === 'boolean')))) &&
   new Set(row.meals.flatMap(item => item.planSlot === undefined ? [] : [item.planSlot])).size ===
     row.meals.filter(item => item.planSlot !== undefined).length);
 const timer = value => object(value) && ['watch', 'down', 'interval'].includes(value.mode) &&
@@ -89,8 +92,16 @@ export function validateBackup(value) {
       !list(value.foods, diary) || (value.mealPlan !== undefined && !list(value.mealPlan, plannedSlot)) ||
       (value.workoutProgram !== undefined && !list(value.workoutProgram, programSlot)) ||
       (value.shoppingChecks !== undefined && !list(value.shoppingChecks, shoppingWeek)) ||
+      (value.mealPlanModes !== undefined && !list(value.mealPlanModes, item => entry(item, row => date(row.id) && ['weekly', 'custom'].includes(row.mode)))) ||
+      (value.mealDayTypes !== undefined && !list(value.mealDayTypes, item => entry(item, row => string(row.name) && Boolean(row.name.trim())))) ||
+      (value.mealDayAssignments !== undefined && !list(value.mealDayAssignments, item => entry(item, row => date(row.id) && string(row.dayType)))) ||
+      (value.appointments !== undefined && !list(value.appointments, item => entry(item, row =>
+        string(row.title) && Boolean(row.title.trim()) && date(row.date) && string(row.time) && /^([01]\d|2[0-3]):[0-5]\d$/.test(row.time) &&
+        string(row.place) && string(row.note)))) ||
+      (value.backupStatus !== undefined && (!object(value.backupStatus) ||
+        !['lastExport', 'firstChange', 'lastChange', 'snoozeUntil'].every(key => optional(value.backupStatus[key], number)))) ||
       !list(value.favorites, meal) || !optional(value.draft, workout) || !optional(value.timer, timer)) {
     throw new Error('Il file non è un backup FitLog valido.');
   }
-  return { ...value, mealPlan: value.mealPlan ?? [], workoutProgram: value.workoutProgram ?? [], shoppingChecks: value.shoppingChecks ?? [] };
+  return { ...initialState(), ...value, mealPlan: value.mealPlan ?? [], workoutProgram: value.workoutProgram ?? [], shoppingChecks: value.shoppingChecks ?? [] };
 }

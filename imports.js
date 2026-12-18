@@ -12,6 +12,19 @@ const mealExample = {
     items: [{ name: 'Yogurt', quantity: 150, unit: 'g', kcal: 120, protein: null, carbs: null, fat: null }]
   }] }]
 };
+export const customMealPlanExample = {
+  filename: 'fitlog-esempio-piano-personalizzato.json',
+  example: {
+    version: 1, type: 'meal-plan-custom', dayTypes: [
+      { name: 'Allenamento', meals: mealExample.days[0].meals },
+      { name: 'Riposo', meals: [{
+        name: 'Pranzo', note: '', kcal: null,
+        items: [{ name: 'Riso', quantity: 80, unit: 'g', kcal: null, protein: null, carbs: null, fat: null }]
+      }] }
+    ],
+    assignments: []
+  }
+};
 const workoutDetails = {
   name: 'Allenamento A', workoutType: 'Sala pesi',
   note: '', rounds: null, circuitEntry: null,
@@ -45,11 +58,16 @@ export const importFormats = {
     prompt: `Converti il piano alimentare allegato in un file JSON scaricabile e importabile in FitLog. Mantieni giorni, pasti, alimenti, porzioni e valori già indicati. Integra solo i valori nutrizionali mancanti secondo le regole qui sotto.
 ${instructions}
 
-Formato:
+Per un piano basato sui giorni della settimana usa meal-plan:
 ${JSON.stringify(mealExample, null, 2)}
 
+Per un piano basato su tipologie di giornata, per esempio Allenamento e Riposo, usa meal-plan-custom:
+${JSON.stringify(customMealPlanExample.example, null, 2)}
+
 Regole:
-- Giorni ammessi: monday, tuesday, wednesday, thursday, friday, saturday e sunday. Includi solo i giorni presenti, una volta ciascuno.
+- Scegli un solo formato in base all’organizzazione del documento. Per meal-plan, i giorni ammessi sono monday, tuesday, wednesday, thursday, friday, saturday e sunday. Includi solo i giorni presenti, una volta ciascuno.
+- Per meal-plan-custom, inserisci in dayTypes tutte le tipologie di giornata indicate nel documento, con il loro nome e i rispettivi pasti. Usa nomi distinti e mantieni le differenze esplicite tra le tipologie.
+- In meal-plan-custom, assignments è un elenco facoltativo di oggetti con "date" (data esplicita nel formato YYYY-MM-DD) e "dayType" (nome esatto di una tipologia in dayTypes). Includi solo assegnazioni a date effettivamente riportate nel documento; se mancano, usa un elenco vuoto. L’utente potrà fare le assegnazioni manualmente in FitLog.
 - In name scrivi solo il nome dell’alimento. Mantieni le caratteristiche che distinguono il prodotto, come «riso cotto» o «latte scremato».
 - Trascrivi la porzione in quantity (numero) e unit. Usa g per grammi, kg per chilogrammi, ml per millilitri, l per litri e pz per pezzi. Per esempio, «150 g di yogurt» diventa name «Yogurt», quantity 150, unit «g». Converti le quantità solo quando l’equivalenza è esatta, per esempio 1,5 hg diventa 150 g. Mantieni crudo o cotto come indicato.
 - Per «una mela» usa quantity 1 e unit «pz». Un eventuale peso medio usato per stimare i nutrienti va nelle note. Se manca una quantità precisa o trovi una misura vaga come «quanto basta», usa null sia per quantity sia per unit e conserva la dicitura originale in note.
@@ -153,6 +171,32 @@ function readPlan(document) {
   }, true);
 }
 
+function readCustomPlan(document) {
+  object(document, 'File', ['version', 'type', 'dayTypes', 'assignments']);
+  const seen = new Set();
+  const dayTypes = list(document.dayTypes, 'Tipologie di giornata', (value, path) => {
+    const type = object(value, path, ['name', 'meals']);
+    const name = text(type.name, `${path} → name`, true);
+    const key = name.toLocaleLowerCase('it-IT');
+    if (seen.has(key)) fail(path, `la tipologia ${name} compare più di una volta`);
+    seen.add(key);
+    return { name, meals: list(type.meals, `${path} (${name}) → Pasti`, readMeal) };
+  }, true);
+  if (!dayTypes.some(type => type.meals.length)) fail('Tipologie di giornata', 'includi almeno un pasto da importare');
+  const dates = new Set();
+  const assignments = list(document.assignments === undefined ? [] : document.assignments, 'Assegnazioni', (value, path) => {
+    const entry = object(value, path, ['date', 'dayType']);
+    const date = entry.date;
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+        new Date(date).toISOString().slice(0, 10) !== date) fail(`${path} → date`, 'serve una data valida nel formato YYYY-MM-DD');
+    if (dates.has(date)) fail(path, `la data ${date} compare più di una volta`);
+    dates.add(date);
+    const dayType = choose(entry.dayType, `${path} → dayType`, dayTypes.map(type => type.name));
+    return { date, dayType };
+  });
+  return { dayTypes, assignments };
+}
+
 const routineFields = ['name', 'workoutType', 'note', 'rounds', 'circuitEntry', 'exercises'];
 const fieldsByMeasure = {
   load: ['loadKg', 'reps'], reps: ['reps'], time: ['durationSeconds'], distance: ['distanceKm', 'durationSeconds']
@@ -218,7 +262,8 @@ export function parseImport(source, expectedType) {
   object(document, 'File');
   if (document.version !== 1) fail('File → version', 'usa la versione 1 del formato FitLog');
   if (expectedType === 'workout-routine') return readWorkoutImport(document);
-  if (document.type !== expectedType) fail('File → type', `per questa sezione serve ${expectedType}`);
+  if (expectedType === 'meal-plan' && document.type === 'meal-plan-custom') return readCustomPlan(document);
+  if (document.type !== expectedType) fail('File → type', `per questa sezione serve ${expectedType} o meal-plan-custom`);
   const days = readPlan(document);
   if (!days.some(entry => entry.meals.length)) fail('Giorni', 'includi almeno un pasto da importare');
   return days;

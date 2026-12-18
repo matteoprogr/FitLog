@@ -46,6 +46,14 @@ function portion(text) {
   return Number.isFinite(quantity) ? { name: units[2], quantity, unit: 'pezzo' } : null;
 }
 
+export function editableFoodPortion(item) {
+  if (!item || Object.hasOwn(item, 'quantity')) return item;
+  const parsed = portion(item.name.trim());
+  if (!parsed) return item;
+  const unit = parsed.unit === 'pezzo' ? 'pz' : parsed.unit;
+  return PORTION_UNITS.includes(unit) ? { ...item, name: parsed.name, quantity: parsed.quantity, unit } : item;
+}
+
 export function shoppingRows(entries, resolutions = [], discarded = [], manualItems = []) {
   const groups = new Map();
   const unmeasured = [];

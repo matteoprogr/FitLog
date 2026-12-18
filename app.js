@@ -3,6 +3,7 @@ import { clock, elapsed, setupTimer } from './timer.js';
 import { clearMealPlanFrom, mealPlanMode, mealsForDate, plannedVersion, removeDailyMeal, setDailyOverride, setDailySkip, setPlannedVersion, setRecurringMeal, weekday } from './meal-plan.js';
 import { DAYS, SET_KINDS, WORKOUT_TYPES, customMealPlanExample, importFormats, parseImport, workoutProgramExample } from './imports.js';
 import { PORTION_UNITS, editableFoodPortion, manualItemsForWeek, shoppingResolutionsForWeek, shoppingRows } from './shopping-list.js';
+import { shoppingCategories, shoppingCategory } from './shopping-categories.js';
 
 const $ = selector => document.querySelector(selector);
 const view = $('#view');
@@ -748,17 +749,6 @@ function stopShoppingItem(item, weekId) {
   }
 }
 
-function shoppingCategory(name) {
-  const categories = [
-    ['Frutta e verdura', /\b(mel[ae]|banan[ae]|per[ae]|aranc[ei]|frutta|verdure?|zucchin[ae]|pomodor\w*|carot[ae]|insalata|patat[ae]|broccol\w*|spinaci|peperon\w*|cipoll\w*)\b/i],
-    ['Carne, pesce e uova', /\b(pol[lm]\w*|tacchin\w*|manzo|vitello|maiale|carne|pesce|tonno|salmon\w*|merluzz\w*|uov[oa]|prosciutto)\b/i],
-    ['Latte e derivati', /\b(latte|yogurt|formagg\w*|ricotta|mozzarella|burro|kefir|parmigiano)\b/i],
-    ['Pane, cereali e pasta', /\b(pasta|riso|pane|avena|cereal\w*|farina|fette biscottate|cracker|quinoa|couscous)\b/i],
-    ['Dispensa', /\b(olio|sale|zucchero|miele|legum\w*|ceci|fagiol\w*|lenticchi\w*|noci|mandorl\w*|spezie|passata|aceto)\b/i]
-  ];
-  return categories.find(([, pattern]) => pattern.test(name))?.[0] ?? 'Altro';
-}
-
 function shoppingList() {
   const start = bucket(shoppingDate ?? nutritionDate, 'week');
   const end = nextDate(start, 6);
@@ -812,7 +802,7 @@ function shoppingList() {
         ${button('Annulla', 'cancel-shopping-resolution')}
         ${!edited.manual && resolutions.some(row => row.id === edited.id) ? button('Riporta da verificare da questa settimana', 'reset-shopping-resolution') : ''}</div>
     </form>` : ''}
-    ${[...categories].map(([category, rows]) => `<section class="shopping-category"><h3>${category}</h3><ul class="shopping-items">${rows.map(row => item(row, quantity(row) +
+    ${shoppingCategories.filter(category => categories.has(category)).map(category => `<section class="shopping-category"><h3>${category}</h3><ul class="shopping-items">${categories.get(category).map(row => item(row, quantity(row) +
       (row.manualIds.some(key => manualItems.find(item => item.id === key)?.recurring) ? ' · Voce ricorrente' : ''), [...row.sources.map(source => {
       const { original } = resolutions.find(item => item.id === source);
       return button(row.sources.length === 1 ? 'Modifica nome e quantità' : `Modifica ${esc(original)}`, 'edit-shopping-resolution', source);

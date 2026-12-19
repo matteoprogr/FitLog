@@ -48,6 +48,8 @@ const workout = value => entry(value, item =>
   date(item.date) && string(item.note) && number(item.rounds) && number(item.elapsed) &&
   optional(item.started, number) && list(item.exercises, exercise) &&
   (item.circuitEntry === undefined || ['total', 'per-round'].includes(item.circuitEntry)) &&
+  (item.gps === undefined || (object(item.gps) && ['meters', 'seconds', 'splitSeconds'].every(key => number(item.gps[key])) &&
+    Array.isArray(item.gps.splits) && item.gps.splits.every(number) && typeof item.gps.partial === 'boolean')) &&
   (item.programSlot === undefined || string(item.programSlot)));
 const food = value => entry(value, item => string(item.name) && optional(item.kcal, number) &&
   ['protein', 'carbs', 'fat'].every(key => optional(item[key], number)) &&

@@ -134,6 +134,12 @@ let planDay = null;
 let planType = '';
 let appointmentEdit = '';
 const expandedExercises = new Set();
+const expandedHistories = new Set();
+const android = window.FitLogAndroid;
+let cardioSaving = false;
+let cardioActivity = 'Corsa';
+const cardioState = () => android ? JSON.parse(android.gpsState()) : {};
+const apkLink = '<a class="button" href="./downloads/FitLog.apk" download>Scarica APK Android</a>';
 let planEditor = null;
 let mealEdit = '';
 let foodEdit = '';
@@ -191,6 +197,48 @@ function historyList(rows, key, markup, emptyMessage) {
   const { index, start, end, controls } = paginate(rows.length, historyPages[key], `data-history="${key}"`, 'Pagine dello storico');
   historyPages[key] = index;
   return rows.length ? rows.slice(start, end).map(markup).join('') + controls : empty(emptyMessage);
+}
+
+function historyHeading(title, key, count) {
+  const expanded = expandedHistories.has(key);
+  return `<div class="exercise-heading"><h2>${title} (${count})</h2><button class="secondary" type="button" data-action="toggle-history" data-key="${key}" aria-expanded="${expanded}">${expanded ? 'Comprimi' : 'Espandi'}</button></div>`;
+}
+
+function cardioStats(gps) {
+  const km = gps.meters / 1000;
+  const pace = km > 0 ? clock(Math.round(gps.seconds / km)) + ' min/km' : '—';
+  const speed = gps.seconds > 0 ? `${fmt.format(km * 3600 / gps.seconds)} km/h` : '—';
+  const current = gps.status === 'running' ? `<div><small>Velocità attuale</small><strong>${fmt.format(gps.speed || 0)} km/h</strong></div><div><small>Passo attuale</small><strong>${gps.speed > 0 ? clock(Math.round(3600 / gps.speed)) + ' min/km' : '—'}</strong></div>` : '';
+  const best = gps.splits.length ? `<p>Chilometro più veloce <strong>${clock(Math.round(Math.min(...gps.splits)))}</strong></p>` : '';
+  return `<div class="cardio-stats"><div><small>Distanza</small><strong>${fmt.format(km)} km</strong></div><div><small>Tempo attivo</small><strong>${clock(Math.floor(gps.seconds))}</strong></div><div><small>Passo medio</small><strong>${pace}</strong></div><div><small>Velocità media</small><strong>${speed}</strong></div>${current}</div>${best}${gps.partial ? '<p class="muted">Rilevazione parziale: il segnale GPS è stato interrotto o impreciso.</p>' : ''}`;
+}
+
+function cardioSplits(gps) {
+  const rows = gps.splits.map((seconds, index) => `<li>Km ${index + 1} <strong>${clock(Math.round(seconds))}</strong></li>`);
+  const remainder = gps.meters / 1000 - gps.splits.length;
+  if (remainder > .001) rows.push(`<li>Ultimi ${fmt.format(remainder)} km <strong>${clock(Math.max(0, Math.round(gps.seconds - gps.splitSeconds)))}</strong></li>`);
+  return rows.length ? `<details><summary>Tempi per chilometro</summary><ul class="chart-values">${rows.join('')}</ul></details>` : '';
+}
+
+function cardioCard(gps = cardioState()) {
+  if (!android) return `<section class="card"><h2>Cardio GPS</h2><p>Traccia corsa, camminata e bicicletta anche a schermo spento con l’app Android.</p>${apkLink}</section>`;
+  const status = gps.status;
+  if (!status || status === 'idle') return `<section class="card" id="cardio-card" data-status="idle"><h2>Cardio GPS</h2><label>Attività <select id="cardio-activity">${options(choices(['Corsa', 'Camminata', 'Bicicletta']), cardioActivity)}</select></label>${button('Avvia GPS', 'gps-start', '', '')}</section>`;
+  return `<section class="card" id="cardio-card" data-status="${esc(status)}"><h2>Cardio GPS · ${esc(gps.activity)}</h2><p id="cardio-signal" role="status">${esc(gps.signal)}</p><div id="cardio-live">${cardioStats(gps)}</div>${status === 'finished' ? cardioSplits(gps) : ''}<div class="actions">${status === 'running' ? button('Pausa', 'gps-pause') : status === 'paused' ? button('Riprendi', 'gps-resume', '', '') : ''}${status === 'finished' ? button('Salva allenamento', 'gps-save', '', '') + button('Scarta', 'gps-clear', '', 'danger') : button('Termina', 'gps-finish', '', '')}</div></section>`;
+}
+
+function updateCardio() {
+  if (!android || !ready || !$('#cardio-card')) return;
+  const gps = cardioState();
+  const card = $('#cardio-card');
+  const status = gps.status || 'idle';
+  if (card.dataset.status !== status) {
+    card.outerHTML = cardioCard(gps);
+    $('#cardio-card').dataset.status = status;
+  } else if ($('#cardio-live')) {
+    $('#cardio-live').innerHTML = cardioStats(gps);
+    $('#cardio-signal').textContent = gps.signal;
+  }
 }
 
 function chartDataPage(key, requested = 0) {
@@ -293,7 +341,7 @@ function workoutRow(item, kind) {
     <div class="actions">${isRoutine ? button('Avvia', 'start-routine', item.id, '') : ''}
     ${actionMenu(item.name, button('Modifica', `edit-${kind}`, item.id),
       ...(isRoutine ? [] : [button('Duplica', 'duplicate', item.id), button('Crea scheda', 'make-routine', item.id)]),
-      button('Elimina', `delete-${kind}`, item.id, 'danger'))}</div></div>`;
+      button('Elimina', `delete-${kind}`, item.id, 'danger'))}</div>${!isRoutine && item.gps ? `<div class="cardio-history">${cardioStats(item.gps)}${cardioSplits(item.gps)}</div>` : ''}</div>`;
 }
 
 function workouts() {
@@ -301,6 +349,7 @@ function workouts() {
   if (workoutEditor === 'draft' && state.draft) return workoutForm(state.draft, false);
   const recent = [...state.workouts].sort(byNewest).filter(item => !historyType || item.type === historyType);
   return `${intro('Allenamenti')}<div class="stack">
+    ${cardioCard()}
     <section class="card"><div class="row"><h2>Sessione</h2><div class="actions">
     ${state.draft ? button('Riprendi', 'resume', '', '') : button('Avvia ora', 'start', '', '') + button('Registra a posteriori', 'past')}</div></div>
     ${state.draft ? `<p>${esc(state.draft.name || 'Allenamento in corso')} · ${clock(elapsed(state.draft))}</p>` : ''}</section>
@@ -309,8 +358,8 @@ function workouts() {
     ${button('Importa scheda o programma', 'open-file-import', 'workout-routine')}${button('Nuova scheda', 'new-routine', '', '')}</div></div>
     ${state.routines.length ? state.routines.map(item => workoutRow(item, 'routine')).join('') : empty('Crea una scheda da riutilizzare negli allenamenti.')}</section>
     ${importPanel('workout-routine')}
-    <section class="card"><div class="row"><h2>Storico</h2><label>Tipologia <select id="history-type">${options({ '': 'Tutte', ...choices(types) }, historyType)}</select></label></div>
-    ${historyList(recent, 'workout', item => workoutRow(item, 'workout'), 'Nessuna sessione per questo filtro.')}</section>
+    <section class="card">${historyHeading('Storico', 'workout', state.workouts.length)}<div ${expandedHistories.has('workout') ? '' : 'hidden'}><label>Tipologia <select id="history-type">${options({ '': 'Tutte', ...choices(types) }, historyType)}</select></label>
+    ${historyList(recent, 'workout', item => workoutRow(item, 'workout'), 'Nessuna sessione per questo filtro.')}</div></section>
   </div>`;
 }
 
@@ -393,6 +442,7 @@ function draftFrom(source) {
   copy.elapsed = 0;
   copy.started = null;
   delete copy.programSlot;
+  delete copy.gps;
   return copy;
 }
 
@@ -519,9 +569,9 @@ function weights() {
       <label class="inline"><input type="checkbox" id="show-calorie-average" ${showCalorieAverage ? 'checked' : ''}> Media mobile delle calorie</label>
       ${showCalorieAverage && !calorieAverage.length ? empty('Servono almeno due giornate con un totale calorico completo.') : ''}
       <div id="weight-chart">${chart('weight', series, 'kg', range, { secondaryUnit: 'kcal' })}</div></section>
-    <section class="card"><h2>Storico pesate</h2>${historyList(sorted.reverse(), 'weight', row =>
+    <section class="card">${historyHeading('Storico pesate', 'weight', sorted.length)}<div ${expandedHistories.has('weight') ? '' : 'hidden'}>${historyList(sorted.reverse(), 'weight', row =>
       `<div class="entry row with-menu"><span><strong>${fmt.format(row.kg)} kg</strong> · ${dateLabel(row.date)}</span>
-      ${actionMenu('pesata', button('Modifica', 'edit-weight', row.id), button('Elimina', 'delete-weight', row.id, 'danger'))}</div>`, 'Nessuna pesata ancora.')}</section></div>`;
+      ${actionMenu('pesata', button('Modifica', 'edit-weight', row.id), button('Elimina', 'delete-weight', row.id, 'danger'))}</div>`, 'Nessuna pesata ancora.')}</div></section></div>`;
 }
 
 const nutritionEntry = () => state.foods.find(entry => entry.date === nutritionDate);
@@ -946,6 +996,7 @@ function charts() {
     if (betterRecord(record, bestByDay.get(record.date))) bestByDay.set(record.date, record);
   }
   const record = records.reduce((best, item) => betterRecord(item, best) ? item : best, null);
+  const cardio = selected.filter(row => row.gps?.meters > 0);
   return `${intro('Progressi')}<div class="stack"><section class="card">${periodControls('training')}</section>
     <section class="card"><h2>Andamento degli allenamenti</h2>
     <div class="fields"><label>Tipologia <select data-progress="type">${options({ '': 'Tutte', ...choices(types) }, progress.type)}</select></label>
@@ -953,6 +1004,7 @@ function charts() {
     <label>Misura <select data-progress="metric">${options(Object.fromEntries(Object.entries(progressMetrics).map(([key, [label]]) => [key, label])), progress.metric)}</select></label></div>
     ${totals.length ? `<ul class="chart-values" aria-label="Totali degli allenamenti filtrati">${totals.join('')}</ul>` : ''}
     ${chart('training', [{ name: progressMetrics[progress.metric][0], points: series }], unit, range, { bySession, integerTicks: true })}</section>
+    <section class="card"><h2>Passo medio GPS</h2>${chart('cardio-pace', [{ name: 'Passo medio', points: cardio.map(row => ({ date: row.date, value: row.gps.seconds / (row.gps.meters / 1000) / 60, name: row.name, partial: row.gps.partial, note: clock(Math.round(row.gps.seconds / (row.gps.meters / 1000))) + ' min/km' })) }], 'min/km', range, { bySession: true })}</section>
     <section class="card"><h2>Progressi per esercizio</h2>
     <label>Esercizio <select data-progress="exercise">${options({ '': 'Scegli esercizio', ...Object.fromEntries(exercises) }, progress.exercise)}</select></label>
     ${record ? `<p><strong>Record personale nello storico</strong> · ${esc(record.note)} · ${dateLabel(record.date)}</p>
@@ -1112,6 +1164,7 @@ backupDialog.addEventListener('close', () => {
 
 function dati() {
   return `${intro('I tuoi dati', 'Lo storico è salvato in questo browser.')}<div class="grid">
+    ${android ? '<section class="card"><h2>FitLog Android</h2><p>App installata. Il GPS funziona anche a schermo spento.</p></section>' : `<section class="card"><h2>App Android</h2><p>Scarica FitLog per usare il GPS anche con lo schermo spento. Per trasferire il diario esporta il backup JSON e ripristinalo nell’app Android.</p>${apkLink}</section>`}
     <section class="card"><h2>Esporta</h2><p>Salva una copia completa o apri i dati in un foglio di calcolo.</p>
       <small>${state.backupStatus.lastExport ? 'Ultimo export avviato · ' + new Intl.DateTimeFormat('it-IT', { dateStyle: 'medium', timeStyle: 'short' }).format(state.backupStatus.lastExport) : 'Nessun export registrato.'}</small><div class="actions">
       ${button('Backup JSON', 'export-json', '', '')}${button('Esporta CSV', 'export-csv')}</div></section>
@@ -1126,6 +1179,7 @@ function dati() {
 }
 
 function installCard() {
+  if (android) return '<section class="card" id="install-card"><h2>FitLog Android</h2><p>App installata sul dispositivo.</p></section>';
   const installed = standalone.matches || navigator.standalone || installedHere;
   const instructions = appleMobile ?
     'In Safari, tocca Condividi, poi Aggiungi alla schermata Home e attiva Apri come app web.' :
@@ -1134,7 +1188,7 @@ function installCard() {
     ${installed ? '<p role="status">FitLog è installata su questo dispositivo.</p>' : `
       <p>Aggiungi FitLog alle tue app per aprire il diario in una finestra dedicata.</p>
       ${installPrompt ? button('Installa FitLog', 'install-app', '', '') : `<p>${instructions}</p>`}`}
-    ${button('Approfondisci', 'open-info', 'install')}</section>`;
+    ${button('Approfondisci', 'open-info', 'install')}${apkLink}</section>`;
 }
 
 function importHelp() {
@@ -1215,13 +1269,14 @@ const infoSections = [
     ['Impegni di oggi', 'Gli allenamenti previsti mostrano le schede ancora da completare per il giorno corrente. Nei pasti da confermare trovi quelli previsti e ancora in sospeso. I prossimi appuntamenti vengono mostrati in ordine di data e ora.'],
     ['Riprendere un allenamento', 'Se una sessione è ancora in corso, usa Riprendi allenamento. Ultimi allenamenti mostra fino a tre sessioni salvate in ordine di data. Lo storico completo si trova in Allenamenti.']],
   ['allenamenti', 'Allenamenti', 'Crea schede, pianifica le sessioni e registra gli esercizi.',
+    ['Cardio GPS', 'Nell’app Android scegli corsa, camminata o bicicletta e avvia il GPS consentendo la posizione precisa. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo e velocità media e tempi dei singoli chilometri nello storico. Se il segnale si interrompe, le statistiche sono segnalate come parziali.'],
     ['Avvio e salvataggio', 'Scegli Avvia ora, una scheda salvata o una sessione del programma. Per inserire un allenamento già svolto usa Registra a posteriori e imposta data e tempo. Puoi scegliere Sala pesi, Circuito, Cardio o Altro e aggiungere note.', 'Il cronometro della sessione può essere avviato e sospeso. Salva allenamento registra la sessione nello storico. Il menu ⋯ nel primo riquadro permette di tornare alle schede e riprendere la bozza più avanti oppure scartarla con conferma.'],
     ['Schede e programma', 'Crea una scheda riutilizzabile oppure usa Importa scheda o programma per caricare un JSON. Il programma settimanale consente di assegnare una o più schede ai giorni e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente.', 'Seleziona la data del programma per vedere le schede previste, avviare o registrare una sessione passata e aprire una già completata. Le sessioni sono legate alla data scelta.'],
     ['Esercizi e serie', 'Le card degli esercizi sono compresse all’apertura. Usa Espandi per inserire i dati e Comprimi per ridurre lo spazio occupato. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Puoi inserire recupero, RPE, superserie e il tipo di serie. Gli esercizi già svolti mostrano i valori della sessione precedente.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
     ['Recuperi e timer', 'Imposta i secondi di recupero nell’esercizio e usa l’icona del cronometro per avviarli. Il Timer in alto offre cronometro, conto alla rovescia e intervalli lavoro/pausa, con avvio, pausa e azzeramento. Gli avvisi a schermo bloccato dipendono dal browser e dal dispositivo.'],
-    ['Storico', 'Filtra per tipologia di allenamento e scorri lo storico di dieci voci per pagina con le frecce. Il menu ⋯ permette di modificare, duplicare, creare una scheda da una sessione salvata o eliminarla.']],
+    ['Storico', 'Espandi lo storico per filtrare per tipologia di allenamento e scorrere dieci voci per pagina con le frecce. Comprimi richiude la card. Il menu ⋯ permette di modificare, duplicare, creare una scheda da una sessione salvata o eliminarla.']],
   ['peso', 'Peso', 'Registra il peso e confronta l’andamento con le calorie assunte.',
-    ['Pesate', 'Inserisci data e peso in kg e salva. Puoi correggere o eliminare una pesata dallo storico. Se inserisci una seconda pesata per la stessa data, FitLog chiede se vuoi sostituire quella esistente. Lo storico mostra dieci voci per pagina.'],
+    ['Pesate', 'Inserisci data e peso in kg e salva. Espandi lo storico per correggere o eliminare una pesata e Comprimi per richiuderlo. Se inserisci una seconda pesata per la stessa data, FitLog chiede se vuoi sostituire quella esistente. Lo storico mostra dieci voci per pagina.'],
     ['Grafico del peso', 'Il periodo iniziale è il mese corrente. Puoi scegliere settimana, mese, anno o un intervallo personalizzato. La linea delle pesate è sempre presente quando ci sono misure per il periodo. Tocca un punto per leggerne data e valore, oppure consulta Dati del grafico con la paginazione.'],
     ['Media mobile', 'La media mobile attenua le oscillazioni quotidiane per evidenziare la tendenza. La finestra è di 7 giorni per la settimana, 30 per il mese, 365 per l’anno oppure pari alla durata del periodo personalizzato. Per ogni pesata FitLog calcola la media delle misure disponibili nella finestra, comprese quelle precedenti all’inizio della vista quando pertinenti.', 'Per esempio, con pesate di 74,0 kg, 74,6 kg e 74,3 kg, la media è 74,3 kg. I giorni senza pesata restano fuori dal calcolo. Servono almeno due pesate nella finestra.'],
     ['Calorie e media calorica', 'Attiva Mostra calorie assunte per vedere i totali giornalieri sull’asse destro in kcal e il peso sull’asse sinistro in kg. FitLog usa il totale dichiarato o la somma dei pasti registrati e segnala i totali parziali quando mancano pasti previsti o valori calorici. I punti disponibili vengono collegati anche se mancano dei giorni.', 'Puoi attivare separatamente la media mobile del peso e la media mobile delle calorie. La seconda usa i totali calorici giornalieri completi disponibili nella finestra. Servono almeno due giornate complete.']],
@@ -1256,6 +1311,7 @@ function info() {
 }
 
 function download(filename, contents, type) {
+  if (android) return android.saveFile(filename, contents, type);
   const url = URL.createObjectURL(new Blob([contents], { type }));
   const anchor = Object.assign(document.createElement('a'), { href: url, download: filename });
   anchor.click();
@@ -1635,6 +1691,40 @@ view.addEventListener('click', async event => {
   const trigger = event.target.closest('button[data-action]');
   if (!trigger) return;
   const { action, key } = trigger.dataset;
+  if (action === 'toggle-history') {
+    if (expandedHistories.has(key)) expandedHistories.delete(key);
+    else expandedHistories.add(key);
+    render();
+    view.querySelector(`[data-action="toggle-history"][data-key="${key}"]`)?.focus();
+    return;
+  }
+  if (action.startsWith('gps-') && android) {
+    if (!writable) return notify('Archiviazione locale non disponibile.');
+    if (action === 'gps-clear' && !await confirmAction(trigger, 'Scartare il tracciamento?', 'Scarta', 'La sessione GPS sarà eliminata.')) return;
+    if (action !== 'gps-save') {
+      android.gpsCommand(action.slice(4), cardioActivity, day());
+      return;
+    }
+    if (cardioSaving) return;
+    const gps = cardioState();
+    if (gps.status !== 'finished') return;
+    cardioSaving = true;
+    const item = { ...baseWorkout(), id: gps.id, date: gps.date, name: gps.activity, type: 'Cardio', elapsed: gps.seconds,
+      gps: { meters: gps.meters, seconds: gps.seconds, splits: gps.splits, splitSeconds: gps.splitSeconds, partial: gps.partial },
+      exercises: [{ id: id(), name: gps.activity, group: '', rest: 0, metric: 'distance', sets: [{ ...baseSet(), distance: gps.meters / 1000, seconds: gps.seconds }] }] };
+    if (!state.workouts.some(row => row.id === item.id)) state.workouts.push(item);
+    try {
+      await persist();
+      android.gpsCommand('clear', '', '');
+      expandedHistories.add('workout');
+      historyType = '';
+      historyPages.workout = 0;
+      render();
+      notify('Attività cardio salvata.');
+    } catch { notify('Salvataggio fallito. Riprova.'); }
+    finally { cardioSaving = false; }
+    return;
+  }
   if (action === 'install-app') return installApp(trigger);
   if (action === 'open-info') {
     if (key === 'import') {
@@ -2047,6 +2137,7 @@ view.addEventListener('input', ({ target }) => {
 });
 
 view.addEventListener('change', ({ target }) => {
+  if (target.id === 'cardio-activity') { cardioActivity = target.value; return; }
   if (target.name?.startsWith('unit')) adjustFoodPortion(target);
   if (target.id === 'shopping-date' && target.value) {
     shoppingDate = target.value;
@@ -2581,10 +2672,11 @@ async function start() {
   ready = true;
   render();
   setInterval(updateWorkoutClock, 250);
+  if (android) setInterval(updateCardio, 1000);
   checkBackupReminder();
   setInterval(checkBackupReminder, 60000);
   document.addEventListener('visibilitychange', checkBackupReminder);
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+  if (!android && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
 start();

@@ -454,9 +454,12 @@ function workoutForm(item, isRoutine) {
       </section>
       ${item.exercises.map(exercise => {
         const previous = isRoutine ? null : lastExercise(exercise.name, item.id);
+        const expanded = expandedExercises.has(exercise.id);
+        const name = esc(exercise.name || 'Esercizio');
         return `<section class="card with-menu" data-exercise="${esc(exercise.id)}">
-          <div class="exercise-heading"><strong>${esc(exercise.name || 'Esercizio')}</strong><button type="button" class="secondary" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expandedExercises.has(exercise.id)}">${expandedExercises.has(exercise.id) ? 'Comprimi' : 'Espandi'}</button></div>
-          <div class="exercise-content" ${expandedExercises.has(exercise.id) ? '' : 'hidden'}>
+          <div class="exercise-heading">${isRoutine ? '' : `<strong>${name}</strong>`}
+            <button type="button" class="${isRoutine ? 'exercise-disclosure' : 'secondary'}" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expanded}">${isRoutine ? name : expanded ? 'Comprimi' : 'Espandi'}</button></div>
+          <div class="exercise-content" ${expanded ? '' : 'hidden'}>
           <div class="fields">${required(field('Esercizio', 'exercise-name', exercise.name, 'maxlength="100" placeholder="Es. Squat"'))}
             <label>Misura <select name="metric">${options(metrics, exercise.metric)}</select></label>
             ${field('Superserie', 'group', exercise.group, 'placeholder="Es. A" maxlength="24"')}
@@ -1877,6 +1880,9 @@ view.addEventListener('click', async event => {
       if (expandedExercises.has(key)) expandedExercises.delete(key);
       else expandedExercises.add(key);
       render();
+      if (trigger.classList.contains('exercise-disclosure')) {
+        view.querySelector(`.exercise-disclosure[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+      }
       return;
     case 'open-file-import':
       fileImport = { type: key, date: key === 'meal-plan' ? nutritionDate : day(), mode: 'append', data: null, error: '' };
@@ -2684,7 +2690,7 @@ view.addEventListener('invalid', event => {
   content.hidden = false;
   const toggle = section.querySelector('[data-action="toggle-exercise"]');
   toggle.setAttribute('aria-expanded', 'true');
-  toggle.textContent = 'Comprimi';
+  if (!toggle.classList.contains('exercise-disclosure')) toggle.textContent = 'Comprimi';
 }, true);
 window.addEventListener('resize', repositionOverlays);
 window.addEventListener('scroll', repositionOverlays, { passive: true });

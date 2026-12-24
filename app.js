@@ -201,7 +201,7 @@ function historyList(rows, key, markup, emptyMessage) {
 
 function historyHeading(title, key, count) {
   const expanded = expandedHistories.has(key);
-  return `<div class="history-heading"><h2>${title} (${count})</h2><button class="secondary" type="button" data-action="toggle-history" data-key="${key}" aria-expanded="${expanded}">${expanded ? 'Comprimi' : 'Espandi'}</button></div>`;
+  return `<h2 class="history-heading"><button class="disclosure-toggle" type="button" data-action="toggle-history" data-key="${key}" aria-expanded="${expanded}">${title} (${count})</button></h2>`;
 }
 
 function cardioStats(gps) {
@@ -457,8 +457,7 @@ function workoutForm(item, isRoutine) {
         const expanded = expandedExercises.has(exercise.id);
         const name = esc(exercise.name || 'Esercizio');
         return `<section class="card with-menu" data-exercise="${esc(exercise.id)}">
-          <div class="exercise-heading">${isRoutine ? '' : `<strong>${name}</strong>`}
-            <button type="button" class="${isRoutine ? 'exercise-disclosure' : 'secondary'}" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expanded}">${isRoutine ? name : expanded ? 'Comprimi' : 'Espandi'}</button></div>
+          <button type="button" class="disclosure-toggle exercise-heading" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expanded}">${name}</button>
           <div class="exercise-content" ${expanded ? '' : 'hidden'}>
           <div class="fields">${required(field('Esercizio', 'exercise-name', exercise.name, 'maxlength="100" placeholder="Es. Squat"'))}
             <label>Misura <select name="metric">${options(metrics, exercise.metric)}</select></label>
@@ -1880,9 +1879,7 @@ view.addEventListener('click', async event => {
       if (expandedExercises.has(key)) expandedExercises.delete(key);
       else expandedExercises.add(key);
       render();
-      if (trigger.classList.contains('exercise-disclosure')) {
-        view.querySelector(`.exercise-disclosure[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
-      }
+      view.querySelector(`[data-action="toggle-exercise"][data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
       return;
     case 'open-file-import':
       fileImport = { type: key, date: key === 'meal-plan' ? nutritionDate : day(), mode: 'append', data: null, error: '' };
@@ -2690,7 +2687,6 @@ view.addEventListener('invalid', event => {
   content.hidden = false;
   const toggle = section.querySelector('[data-action="toggle-exercise"]');
   toggle.setAttribute('aria-expanded', 'true');
-  if (!toggle.classList.contains('exercise-disclosure')) toggle.textContent = 'Comprimi';
 }, true);
 window.addEventListener('resize', repositionOverlays);
 window.addEventListener('scroll', repositionOverlays, { passive: true });

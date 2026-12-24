@@ -149,6 +149,8 @@ textarea { resize: vertical; }
 .meal-status.skipped { background: #eeeae2; color: var(--muted); }
 .exercise-content > * + * { margin-top: .75rem; }
 .exercise-heading { display: flex; flex-direction: column; align-items: flex-start; gap: .45rem; }
+.history-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .6rem; }
+.history-heading h2 { margin: 0; }
 .cardio-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin-block: .7rem; }
 .cardio-stats > div { background: #e8f3ed; border-radius: .65rem; padding: .65rem; min-width: 0; }
 .cardio-stats strong { display: block; color: #183c36; overflow-wrap: anywhere; }

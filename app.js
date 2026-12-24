@@ -201,7 +201,7 @@ function historyList(rows, key, markup, emptyMessage) {
 
 function historyHeading(title, key, count) {
   const expanded = expandedHistories.has(key);
-  return `<div class="exercise-heading"><h2>${title} (${count})</h2><button class="secondary" type="button" data-action="toggle-history" data-key="${key}" aria-expanded="${expanded}">${expanded ? 'Comprimi' : 'Espandi'}</button></div>`;
+  return `<div class="history-heading"><h2>${title} (${count})</h2><button class="secondary" type="button" data-action="toggle-history" data-key="${key}" aria-expanded="${expanded}">${expanded ? 'Comprimi' : 'Espandi'}</button></div>`;
 }
 
 function cardioStats(gps) {
@@ -1629,7 +1629,8 @@ function openPlanEditor(mode, date, slot, source) {
     scope: 'day', meal: source ? copyMeal(source) : baseMeal() };
   planEditor.meal.items = planEditor.meal.items.map(editableFoodPortion);
   render();
-  $('#plan-meal-form [name=name]')?.focus();
+  if (source) $('#plan-meal-form')?.scrollIntoView({ block: 'nearest' });
+  else $('#plan-meal-form [name=name]')?.focus();
 }
 
 function confirmPlanMeals(key) {
@@ -2023,7 +2024,7 @@ view.addEventListener('click', async event => {
       const original = trigger.closest('[data-shopping-name]').dataset.shoppingName;
       shoppingEditor = { id: key, original, name: original, ...previous, week };
       render();
-      return $('#shopping-resolution [name="name"]')?.focus();
+      return $('#shopping-resolution')?.scrollIntoView({ block: 'nearest' });
     }
     case 'add-shopping-item':
     case 'edit-shopping-item': {
@@ -2032,6 +2033,7 @@ view.addEventListener('click', async event => {
       if (action === 'edit-shopping-item' && !previous) return;
       shoppingEditor = { quantity: 1, unit: 'pz', ...previous, week, manual: true };
       render();
+      if (action === 'edit-shopping-item') return $('#shopping-resolution')?.scrollIntoView({ block: 'nearest' });
       return $('#shopping-resolution [name="name"]')?.focus();
     }
     case 'delete-shopping-item': {
@@ -2137,7 +2139,7 @@ view.addEventListener('click', async event => {
     case 'edit-food':
       foodEdit = key;
       render();
-      return $('#food-form input')?.focus();
+      return $('#food-form')?.scrollIntoView({ block: 'nearest' });
     case 'cancel-food':
       foodEdit = '';
       return render();

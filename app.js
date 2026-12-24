@@ -1,4 +1,4 @@
-import { initialState, openStorage, validateBackup } from './storage.js';
+import { homeCards, initialState, navigationSections, openStorage, validateBackup } from './storage.js';
 import { clock, elapsed, setupTimer } from './timer.js';
 import { clearMealPlanFrom, mealPlanMode, mealsForDate, plannedVersion, removeDailyMeal, setDailyOverride, setDailySkip, setPlannedVersion, setRecurringMeal, weekday } from './meal-plan.js';
 import { DAYS, SET_KINDS, WORKOUT_TYPES, customMealPlanExample, importFormats, parseImport, workoutProgramExample } from './imports.js';
@@ -301,13 +301,62 @@ function page() {
 function render() {
   const active = page();
   chartData.clear();
-  document.querySelectorAll('nav a').forEach(anchor => {
-    if (anchor.dataset.page === active) anchor.setAttribute('aria-current', 'page');
+  const nav = $('.bottom-nav');
+  const { hiddenSections } = state.interfaceSettings;
+  for (const anchor of nav.querySelectorAll(':scope > [data-page]')) {
+    anchor.hidden = hiddenSections.includes(anchor.dataset.page);
+    if (!anchor.hidden && anchor.dataset.page === active) anchor.setAttribute('aria-current', 'page');
     else anchor.removeAttribute('aria-current');
-  });
+  }
+  $('#open-more').hidden = !hiddenSections.length;
+  $('#open-more').classList.toggle('active', hiddenSections.includes(active));
+  nav.style.setProperty('--nav-count', nav.querySelectorAll(':scope > [data-page]:not([hidden])').length + Number(!$('#open-more').hidden));
+  if ($('#open-more').hidden) closeMore();
   const pages = { oggi: home, allenamenti: workouts, peso: weights, alimentazione: nutrition, progressi: charts, agenda, dati, info };
   view.innerHTML = pages[active]();
   updateWorkoutClock();
+}
+
+const morePanel = $('#more-panel');
+const moreToggle = $('#open-more');
+const sectionIcons = Object.fromEntries([...document.querySelectorAll('.bottom-nav > [data-page]')]
+  .map(anchor => [anchor.dataset.page, anchor.querySelector('svg').outerHTML]));
+
+function closeMore() {
+  morePanel.inert = true;
+  moreToggle.setAttribute('aria-expanded', 'false');
+}
+
+moreToggle.addEventListener('click', () => {
+  if (!morePanel.inert) return closeMore();
+  $('#more-links').innerHTML = Object.entries(navigationSections).filter(([key]) => state.interfaceSettings.hiddenSections.includes(key))
+    .map(([key, title]) => `<a href="#${key}" aria-label="${title}" title="${title}"${key === page() ? ' aria-current="page"' : ''}>${sectionIcons[key]}</a>`).join('');
+  morePanel.inert = false;
+  moreToggle.setAttribute('aria-expanded', 'true');
+});
+morePanel.addEventListener('click', event => {
+  const anchor = event.target.closest('a');
+  if (!anchor) return;
+  closeMore();
+  if (anchor.id !== 'open-interface-settings') return;
+  event.preventDefault();
+  if (page() !== 'dati') {
+    window.addEventListener('hashchange', focusInterfaceSettings, { once: true });
+    location.hash = 'dati';
+  } else focusInterfaceSettings();
+});
+document.addEventListener('click', event => {
+  if (!morePanel.inert && !event.target.closest('.bottom-nav')) closeMore();
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || morePanel.inert) return;
+  closeMore();
+  moreToggle.focus();
+});
+
+function focusInterfaceSettings() {
+  $('#interface-settings')?.scrollIntoView({ block: 'start' });
+  $('#interface-settings h2')?.focus({ preventScroll: true });
 }
 
 function home() {
@@ -319,20 +368,24 @@ function home() {
     !state.workouts.some(row => row.date === day() && row.programSlot === slot.id))
     .map(slot => state.routines.find(item => item.id === slot.routineId)).filter(Boolean);
   const upcoming = upcomingAppointments().slice(0, 3);
+  const cards = ([key, markup]) => state.interfaceSettings.hiddenCards.includes(key) ? '' : markup;
+  const overview = [
+    ['training', `<a class="card stat peach" href="#allenamenti"><span>Allenamenti salvati</span><strong>${recent.length}</strong><small>Apri lo storico ↗</small></a>`],
+    ['weight', `<a class="card stat lilac" href="#peso"><span>Ultima pesata</span><strong>${weight ? `${fmt.format(weight.kg)} kg` : '—'}</strong><small>${weight ? dateLabel(weight.date) : 'Aggiungi una pesata'} ↗</small></a>`],
+    ['nutrition', `<a class="card stat yellow" href="#alimentazione"><span>Alimentazione di oggi</span><strong>${food && (food.manual !== null || food.meals.some(hasMealCalories)) ? `${fmt.format(foodTotal(food))} kcal` : '—'}</strong><small>Apri il diario ↗</small></a>`]
+  ].map(cards).join('');
+  const tasks = [
+    ['program', `<section class="card"><h2>Oggi · Allenamento</h2>${scheduled.length ? scheduled.map(item => `<p>${esc(item.name)}</p>`).join('') : empty('Nessuna sessione prevista da completare.')}${button('Apri allenamenti', 'open-today-program')}</section>`],
+    ['meals', `<section class="card"><h2>Pasti da confermare</h2>${pending.length ? pending.map(row => `<p>${esc(row.meal.name)}</p>`).join('') : empty('Nessun pasto previsto da confermare.')}${button('Apri il diario di oggi', 'open-today-diary')}</section>`],
+    ['appointments', `<section class="card"><h2>Prossimi appuntamenti</h2>${upcoming.length ? upcoming.map(item => `<p>${esc(item.title)} · ${dateLabel(item.date)} ${esc(item.time)}</p>`).join('') : empty('Nessun appuntamento in programma.')}${link('Apri agenda', 'agenda', 'secondary')}</section>`]
+  ].map(cards).join('');
   return `<section class="hero"><h1>Il tuo diario</h1><p>Allenamento, peso e alimentazione in un unico posto.</p>
     <div class="actions">${state.draft ? button('Riprendi allenamento', 'resume', '', '') : ''}
     ${link('Vedi i progressi', 'progressi', 'secondary')}</div></section>
-    <div class="grid">
-      <a class="card stat peach" href="#allenamenti"><span>Allenamenti salvati</span><strong>${recent.length}</strong><small>Apri lo storico ↗</small></a>
-      <a class="card stat lilac" href="#peso"><span>Ultima pesata</span><strong>${weight ? `${fmt.format(weight.kg)} kg` : '—'}</strong><small>${weight ? dateLabel(weight.date) : 'Aggiungi una pesata'} ↗</small></a>
-      <a class="card stat yellow" href="#alimentazione"><span>Alimentazione di oggi</span><strong>${food && (food.manual !== null || food.meals.some(hasMealCalories)) ? `${fmt.format(foodTotal(food))} kcal` : '—'}</strong><small>Apri il diario ↗</small></a>
-    </div><div class="grid">
-      <section class="card"><h2>Oggi · Allenamento</h2>${scheduled.length ? scheduled.map(item => `<p>${esc(item.name)}</p>`).join('') : empty('Nessuna sessione prevista da completare.')}${button('Apri allenamenti', 'open-today-program')}</section>
-      <section class="card"><h2>Pasti da confermare</h2>${pending.length ? pending.map(row => `<p>${esc(row.meal.name)}</p>`).join('') : empty('Nessun pasto previsto da confermare.')}${button('Apri il diario di oggi', 'open-today-diary')}</section>
-      <section class="card"><h2>Prossimi appuntamenti</h2>${upcoming.length ? upcoming.map(item => `<p>${esc(item.title)} · ${dateLabel(item.date)} ${esc(item.time)}</p>`).join('') : empty('Nessun appuntamento in programma.')}${link('Apri agenda', 'agenda', 'secondary')}</section>
-    </div><section class="card"><h2>Ultimi allenamenti</h2>${recent.length ?
+    ${overview ? `<div class="grid">${overview}</div>` : ''}${tasks ? `<div class="grid">${tasks}</div>` : ''}
+    ${state.interfaceSettings.hiddenCards.includes('recent') ? '' : `<section class="card"><h2>Ultimi allenamenti</h2>${recent.length ?
       recent.slice(0, 3).map(item => `<div class="entry row"><strong>${esc(item.name)}</strong><small>${dateLabel(item.date)} · ${esc(item.type)} · ${duration(item)}</small></div>`).join('') :
-      empty('Qui compariranno i tuoi allenamenti salvati.')}</section>`;
+      empty('Qui compariranno i tuoi allenamenti salvati.')}</section>`}`;
 }
 
 function workoutRow(item, kind) {
@@ -1018,6 +1071,34 @@ function upcomingAppointments() {
     .sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
 }
 
+const appointmentReminders = { day: '1 giorno prima', week: '1 settimana prima', off: 'Disattivato' };
+const appointmentReminderDialog = $('#appointment-reminder');
+let shownAppointments = [];
+
+function checkReminders() {
+  if (!ready || !writable || document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
+  const now = Date.now();
+  shownAppointments = upcomingAppointments().filter(item => {
+    const days = { day: 1, week: 7 }[item.reminder];
+    return days && !item.reminderSeen && now >= Date.parse(`${nextDate(item.date, -days)}T${item.time}`);
+  });
+  if (!shownAppointments.length) return checkBackupReminder();
+  $('#appointment-reminder-items').innerHTML = shownAppointments.map(item =>
+    `<li><strong>${esc(item.title)}</strong><br>${dateLabel(item.date)} · ${esc(item.time)}${item.place ? `<br>${esc(item.place)}` : ''}</li>`).join('');
+  appointmentReminderDialog.returnValue = 'dismiss';
+  appointmentReminderDialog.showModal();
+}
+
+appointmentReminderDialog.addEventListener('close', () => {
+  for (const item of shownAppointments) if (state.appointments.includes(item)) item.reminderSeen = true;
+  shownAppointments = [];
+  persist(false);
+  if (appointmentReminderDialog.returnValue === 'agenda') {
+    if (page() !== 'agenda') location.hash = 'agenda';
+    else $('#upcoming-appointments')?.scrollIntoView({ block: 'nearest' });
+  }
+});
+
 function agenda() {
   const edited = state.appointments.find(item => item.id === appointmentEdit);
   const appointments = [...state.appointments].sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
@@ -1025,6 +1106,7 @@ function agenda() {
   const rows = list => list.length ? list.map(item => `<article class="entry with-menu">
     <h3>${esc(item.title)}</h3><p>${dateLabel(item.date)} · ${esc(item.time)}</p>
     ${item.place ? `<small>${esc(item.place)}</small>` : ''}${item.note ? `<p class="meal-note">${esc(item.note)}</p>` : ''}
+    ${upcoming.has(item.id) && item.reminder && item.reminder !== 'off' ? `<p><small>Promemoria · ${item.reminderSeen ? 'Visualizzato' : appointmentReminders[item.reminder]}</small></p>` : ''}
     ${actionMenu(item.title, button('Esporta ICS', 'export-appointment', item.id), button('Modifica', 'edit-appointment', item.id),
       button('Elimina', 'delete-appointment', item.id, 'danger'))}</article>`).join('') : empty('Nessun appuntamento.');
   return `${intro('Agenda')}<div class="stack">
@@ -1036,9 +1118,10 @@ function agenda() {
       <button type="button" class="secondary appointment-date-button" id="open-appointment-picker" data-action="appointment-picker">
         <span id="appointment-date-label">${dateLabel(edited?.date ?? day())}${edited?.time ? ' · ' + esc(edited.time) : ' · Imposta l’ora'}</span>
       </button></div>
+      <label>Promemoria <select name="reminder">${options(appointmentReminders, edited ? edited.reminder ?? 'off' : 'day')}</select></label>
       ${field('Luogo', 'place', edited?.place)}<label>Note <textarea name="note" rows="2">${esc(edited?.note)}</textarea></label>
       <div class="actions"><button type="submit">Salva appuntamento</button>${edited ? button('Annulla', 'cancel-appointment') : ''}</div></form>
-    <section class="card"><h2>Prossimi appuntamenti</h2>${rows(appointments.filter(item => upcoming.has(item.id)))}</section>
+    <section class="card" id="upcoming-appointments"><h2>Prossimi appuntamenti</h2>${rows(appointments.filter(item => upcoming.has(item.id)))}</section>
     <section class="card"><h2>Appuntamenti passati</h2>${rows(appointments.filter(item => !upcoming.has(item.id)).reverse())}</section></div>`;
 }
 
@@ -1163,6 +1246,9 @@ backupDialog.addEventListener('close', () => {
 });
 
 function dati() {
+  const settings = state.interfaceSettings;
+  const visibilityChoices = (name, labels, hidden) => Object.entries(labels).map(([key, title]) =>
+    `<label class="inline"${name === 'sections' ? ` title="${title}"` : ''}><input type="checkbox" name="${name}" value="${key}" ${hidden.includes(key) ? '' : 'checked'}${name === 'sections' ? ` aria-label="${title}"` : ''}>${name === 'sections' ? sectionIcons[key] : `<span>${title}</span>`}</label>`).join('');
   return `${intro('I tuoi dati', 'Lo storico è salvato in questo browser.')}<div class="grid">
     ${android ? '<section class="card"><h2>FitLog Android</h2><p>App installata. Il GPS funziona anche a schermo spento.</p></section>' : `<section class="card"><h2>App Android</h2><p>Scarica FitLog per usare il GPS anche con lo schermo spento. Per trasferire il diario esporta il backup JSON e ripristinalo nell’app Android.</p>${apkLink}</section>`}
     <section class="card"><h2>Esporta</h2><p>Salva una copia completa o apri i dati in un foglio di calcolo.</p>
@@ -1174,6 +1260,13 @@ function dati() {
       }, state.backupStatus.frequency ?? 'weekly')}</select></label>
       <p class="backup-settings-description">Il promemoria appare quando FitLog è aperta e ci sono modifiche da conservare.</p>
       <button type="submit">Salva impostazione</button></form>
+    <form class="card" id="interface-settings"><h2 tabindex="-1">Personalizza interfaccia</h2>
+      <p>Seleziona ciò che vuoi tenere in evidenza. Le sezioni tolte dalla barra sono accessibili da Altro.</p>
+      <div class="visibility-options">
+        <fieldset><legend>Barra inferiore</legend><div class="visibility-icons">${visibilityChoices('sections', navigationSections, settings.hiddenSections)}</div></fieldset>
+        <fieldset class="visibility-cards"><legend>Card di Oggi</legend>${visibilityChoices('cards', homeCards, settings.hiddenCards)}</fieldset>
+      </div>
+      <button type="submit">Salva preferenze</button></form>
     <form class="card" id="import-form"><h2>Ripristina da backup</h2><p>Il ripristino sostituisce i dati presenti, compresa la sessione in corso.</p>
     <label>File di backup <input type="file" name="backup" accept=".json,application/json" required></label><button type="submit">Ripristina</button></form></div>`;
 }
@@ -1294,8 +1387,10 @@ const infoSections = [
   ['agenda', 'Agenda', 'Organizza gli appuntamenti e trasferiscili al calendario.',
     ['Inserimento e gestione', 'Inserisci titolo, data, ora, luogo facoltativo e note, quindi premi Salva appuntamento. Gli appuntamenti sono divisi tra prossimi e passati. Dal menu ⋯ puoi correggerli o eliminarli. I prossimi tre compaiono anche in Oggi.'],
     ['Data e ora', 'Tocca il campo Data e ora, scegli il giorno nel calendario con le frecce per cambiare mese e inserisci ore e minuti. Usa Imposta per riportare i valori nell’appuntamento, poi Salva appuntamento.'],
+    ['Promemoria', 'Quando crei un appuntamento puoi scegliere 1 giorno prima, 1 settimana prima o Disattivato. Per i nuovi appuntamenti il valore iniziale è 1 giorno prima. FitLog mostra gli avvisi insieme, in una modale, quando l’app è visibile e l’appuntamento deve ancora iniziare. Se cambi data, ora o anticipo, l’avviso viene ricalcolato.'],
     ['Esportazione ICS', 'Nel menu di un appuntamento scegli Esporta ICS per scaricare il file. Aprilo con il calendario del telefono o del computer per importare l’evento nella relativa applicazione.']],
   ['dati', 'Dati', 'Salva, esporta e ripristina una copia del diario.',
+    ['Personalizza interfaccia', 'In Dati → Personalizza interfaccia scegli quali sezioni tenere nella barra inferiore e quali card mostrare in Oggi. Ritrovi le sezioni nascoste sotto Altro. Le preferenze sono incluse nel backup JSON.'],
     ['Backup JSON', 'Premi Backup JSON per scaricare una copia completa. Include schede e sessioni di allenamento, eventuale bozza e timer, programma settimanale, pesate, diario alimentare, piano settimanale e personalizzato, tipologie e assegnazioni delle giornate, preferiti, lista della spesa con spunte e voci ricorrenti, quantità risolte e appuntamenti.'],
     ['Ripristino', 'In Ripristina da backup scegli un file JSON creato da FitLog. Dopo la conferma il file sostituisce i dati locali. Puoi usarlo anche per trasferire il diario a un altro browser o dispositivo. Conserva una copia su un percorso che saprai ritrovare.'],
     ['Esportazione CSV', 'Usa Esporta CSV per consultare i dati registrati in un foglio di calcolo. Per il ripristino completo del diario usa il backup JSON.'],
@@ -2265,11 +2360,26 @@ view.addEventListener('submit', async event => {
       $('#open-appointment-picker')?.focus();
       return;
     }
-    const item = { id: appointmentEdit || id(), title, date: value('date'), time: value('time'), place: clean(value('place')), note: clean(value('note')) };
+    const reminder = value('reminder');
+    if (!Object.hasOwn(appointmentReminders, reminder)) return;
+    const previous = state.appointments.find(row => row.id === appointmentEdit);
+    const date = value('date'), time = value('time');
+    const reminderSeen = Boolean(previous?.reminderSeen && previous.date === date && previous.time === time && previous.reminder === reminder);
+    const item = { id: appointmentEdit || id(), title, date, time, place: clean(value('place')), note: clean(value('note')), reminder, reminderSeen };
     remove(state.appointments, item.id);
     state.appointments.push(item);
     appointmentEdit = '';
-    return saveAndRender('Appuntamento salvato.');
+    saveAndRender('Appuntamento salvato.');
+    return checkReminders();
+  }
+  if (form.id === 'interface-settings') {
+    const fields = new FormData(form);
+    state.interfaceSettings = {
+      hiddenSections: Object.keys(navigationSections).filter(key => !fields.getAll('sections').includes(key)),
+      hiddenCards: Object.keys(homeCards).filter(key => !fields.getAll('cards').includes(key))
+    };
+    saveAndRender('Preferenze salvate.');
+    return focusInterfaceSettings();
   }
   if (form.id === 'backup-settings') {
     const frequency = value('frequency');
@@ -2279,7 +2389,7 @@ view.addEventListener('submit', async event => {
     persist(false);
     render();
     notify('Impostazione del promemoria salvata.');
-    checkBackupReminder();
+    checkReminders();
     return;
   }
   if (form.id === 'meal-plan-mode') {
@@ -2640,6 +2750,7 @@ standalone.addEventListener('change', refreshInstallCard);
 
 window.addEventListener('hashchange', () => {
   if (!ready) return;
+  closeMore();
   if (confirmDialog.open) confirmDialog.close('cancel');
   if (appointmentPicker.open) appointmentPicker.close();
   fileImport = null;
@@ -2673,9 +2784,9 @@ async function start() {
   render();
   setInterval(updateWorkoutClock, 250);
   if (android) setInterval(updateCardio, 1000);
-  checkBackupReminder();
-  setInterval(checkBackupReminder, 60000);
-  document.addEventListener('visibilitychange', checkBackupReminder);
+  checkReminders();
+  setInterval(checkReminders, 60000);
+  document.addEventListener('visibilitychange', checkReminders);
   if (!android && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 

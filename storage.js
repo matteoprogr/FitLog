@@ -1,9 +1,13 @@
 import { PORTION_UNITS } from './shopping-list.js';
 
+export const navigationSections = { oggi: 'Oggi', allenamenti: 'Allenamenti', peso: 'Peso', alimentazione: 'Alimentazione', progressi: 'Progressi', agenda: 'Agenda', dati: 'Dati', info: 'Info' };
+export const homeCards = { training: 'Allenamenti salvati', weight: 'Ultima pesata', nutrition: 'Alimentazione di oggi', program: 'Oggi · Allenamento', meals: 'Pasti da confermare', appointments: 'Prossimi appuntamenti', recent: 'Ultimi allenamenti' };
+
 export const initialState = () => ({
   version: 1, workouts: [], routines: [], weights: [], foods: [], favorites: [], mealPlan: [], workoutProgram: [], shoppingChecks: [],
   draft: null, timer: null, mealPlanModes: [], mealDayTypes: [], mealDayAssignments: [], appointments: [],
-  backupStatus: { lastExport: null, firstChange: null, lastChange: null, snoozeUntil: null, frequency: 'weekly' }
+  backupStatus: { lastExport: null, firstChange: null, lastChange: null, snoozeUntil: null, frequency: 'weekly' },
+  interfaceSettings: { hiddenSections: [], hiddenCards: [] }
 });
 
 export async function openStorage() {
@@ -99,7 +103,12 @@ export function validateBackup(value) {
       (value.mealDayAssignments !== undefined && !list(value.mealDayAssignments, item => entry(item, row => date(row.id) && string(row.dayType)))) ||
       (value.appointments !== undefined && !list(value.appointments, item => entry(item, row =>
         string(row.title) && Boolean(row.title.trim()) && date(row.date) && string(row.time) && /^([01]\d|2[0-3]):[0-5]\d$/.test(row.time) &&
-        string(row.place) && string(row.note)))) ||
+        string(row.place) && string(row.note) &&
+        (row.reminder === undefined || ['off', 'day', 'week'].includes(row.reminder)) &&
+        (row.reminderSeen === undefined || typeof row.reminderSeen === 'boolean')))) ||
+      (value.interfaceSettings !== undefined && (!object(value.interfaceSettings) ||
+        !Array.isArray(value.interfaceSettings.hiddenSections) || !value.interfaceSettings.hiddenSections.every(key => string(key) && Object.hasOwn(navigationSections, key)) ||
+        !Array.isArray(value.interfaceSettings.hiddenCards) || !value.interfaceSettings.hiddenCards.every(key => string(key) && Object.hasOwn(homeCards, key)))) ||
       (value.backupStatus !== undefined && (!object(value.backupStatus) ||
         !['lastExport', 'firstChange', 'lastChange', 'snoozeUntil'].every(key => optional(value.backupStatus[key], number)) ||
         (value.backupStatus.frequency !== undefined && !['weekly', 'monthly', 'off'].includes(value.backupStatus.frequency)))) ||

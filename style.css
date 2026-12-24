@@ -28,10 +28,30 @@ button.danger { background: #fae4df; color: #812c24; }
 .brand { display: flex; align-items: center; gap: .65rem; font-size: 1.55rem; font-weight: 800; text-decoration: none; letter-spacing: -.05em; }
 .brand span { display: grid; place-items: center; background: #d8f39e; color: var(--ink); width: 2rem; height: 2rem; border-radius: .65rem; }
 .bottom-nav { position: fixed; z-index: 4; left: 50%; bottom: max(.5rem, env(safe-area-inset-bottom)); transform: translateX(-50%); display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: .15rem; width: min(calc(100% - 1rem), 32rem); padding: .35rem; background: #183c36; color: #f3ffef; border-radius: 1.15rem; box-shadow: 0 8px 25px #183c3640; }
-.bottom-nav a { display: grid; place-items: center; min-height: 2.75rem; border-radius: .75rem; }
-.bottom-nav a:hover { background: #32594e; }
-.bottom-nav a[aria-current] { background: #d8f39e; color: var(--ink); }
-.bottom-nav a[aria-current]::after { content: attr(aria-label); position: absolute; bottom: calc(100% + .25rem); left: 50%; transform: translateX(-50%); background: #183c36; color: white; border-radius: .5rem; padding: .1rem .35rem; font-size: .75rem; white-space: nowrap; }
+.bottom-nav { grid-template-columns: repeat(var(--nav-count, 8), minmax(0, 1fr)); }
+.bottom-nav a, .bottom-nav button { display: grid; place-items: center; min-height: 2.75rem; border-radius: .75rem; }
+.bottom-nav button { padding: 0; background: transparent; color: inherit; }
+.bottom-nav a:hover, .bottom-nav button:hover { background: #32594e; }
+.bottom-nav a[aria-current], .bottom-nav button.active { background: #d8f39e; color: var(--ink); }
+.more-panel { position: absolute; inset-inline-end: 0; bottom: calc(100% + .4rem); display: grid; grid-template-columns: minmax(0, 1fr); width: 3.4rem; max-height: calc(100dvh - 5rem); overflow-y: auto; overscroll-behavior: contain; gap: inherit; padding: inherit; border-radius: inherit; background: #183c36; box-shadow: 0 8px 25px #183c3640; }
+.more-panel { opacity: 1; visibility: visible; transform: translateY(0); transition: transform 160ms ease-out, opacity 160ms ease-out, visibility 160ms; }
+.more-panel[inert] { opacity: 0; visibility: hidden; transform: translateY(1.25rem); pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .more-panel { transition: none; } }
+#more-links { display: contents; }
+.more-panel a { color: inherit; text-decoration: none; }
+.bottom-nav .more-panel a[aria-current] { color: var(--ink); }
+#open-interface-settings { background: #32594e; }
+.visibility-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .55rem; margin-block: .75rem; }
+.visibility-options fieldset { min-width: 0; border: 1px solid var(--line); border-radius: .75rem; padding: .5rem; }
+.visibility-options label { gap: .45rem; min-height: 2rem; }
+.visibility-options input { width: auto; flex: none; }
+.visibility-icons { display: grid; grid-template-columns: repeat(auto-fit, minmax(3.75rem, 1fr)); gap: .35rem; }
+.visibility-icons label { justify-content: center; min-height: 2.75rem; border-radius: .6rem; background: #e8f3ed; cursor: pointer; }
+.visibility-icons svg { width: 1.4rem; height: 1.4rem; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.visibility-cards label span { min-width: 0; white-space: normal; overflow-wrap: normal; word-break: normal; hyphens: none; }
+.reminder-items { padding-inline-start: 1.25rem; overflow-wrap: anywhere; }
+.reminder-items li + li { margin-block-start: .7rem; }
+.bottom-nav > a[aria-current]::after { content: attr(aria-label); position: absolute; bottom: calc(100% + .25rem); left: 50%; transform: translateX(-50%); background: #183c36; color: white; border-radius: .5rem; padding: .1rem .35rem; font-size: .75rem; white-space: nowrap; }
 .bottom-nav svg { width: 1.45rem; height: 1.45rem; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 main { padding-top: .5rem; padding-bottom: calc(6rem + env(safe-area-inset-bottom)); }
 .topbar { display: flex; align-items: center; gap: .75rem; color: var(--muted); }

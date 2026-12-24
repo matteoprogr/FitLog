@@ -497,7 +497,7 @@ function workoutForm(item, isRoutine) {
         const partner = supersetPartner(item, exercise);
         const group = exercise.group.trim();
         const linked = Boolean(partner || group);
-        const showSuperset = linked && (visibleSupersets.get(exercise) ?? true);
+        const showSuperset = !paired && linked && (visibleSupersets.get(exercise) ?? true);
         const showRpe = visibleRpe.get(exercise) ?? exercise.sets.some(set => set.rpe !== '');
         return `<section class="${paired ? 'superset-exercise' : 'card'} with-menu" data-exercise="${esc(exercise.id)}">
           <button type="button" class="disclosure-toggle exercise-heading" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expanded}">${name}${showSuperset ? `<small>Superserie ${partner ? 'con ' + esc(exerciseName(partner)) : esc(group)}</small>` : ''}</button>
@@ -520,10 +520,8 @@ function workoutForm(item, isRoutine) {
             ${isRoutine ? '' : `<button type="button" class="secondary" data-action="exercise-rest" aria-label="Avvia recupero" title="Avvia recupero" ${exercise.rest > 0 ? '' : 'hidden'}>◷</button>`}</div></div>
           ${actionMenu(exercise.name || 'esercizio',
               button(linked ? 'Cambia superserie' : 'Imposta superserie', 'open-superset'),
-              ...(linked ? [
-                button(showSuperset ? 'Nascondi superserie' : 'Mostra superserie', showSuperset ? 'hide-superset' : 'show-superset'),
-                button('Rimuovi superserie', 'remove-superset')
-              ] : []),
+              ...(linked && !paired ? [button(showSuperset ? 'Nascondi superserie' : 'Mostra superserie', showSuperset ? 'hide-superset' : 'show-superset')] : []),
+              ...(linked ? [button('Rimuovi superserie', 'remove-superset')] : []),
               showRpe ? button('Nascondi RPE', 'hide-rpe') : button('Mostra RPE', 'show-rpe'),
               button('Rimuovi esercizio', 'remove-exercise', '', 'danger'))}
         </section>`;

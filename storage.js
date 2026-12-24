@@ -3,6 +3,26 @@ import { PORTION_UNITS } from './shopping-list.js';
 export const navigationSections = { oggi: 'Oggi', allenamenti: 'Allenamenti', peso: 'Peso', alimentazione: 'Alimentazione', progressi: 'Progressi', agenda: 'Agenda', dati: 'Dati', info: 'Info' };
 export const homeCards = { training: 'Allenamenti salvati', weight: 'Ultima pesata', nutrition: 'Alimentazione di oggi', program: 'Oggi · Allenamento', meals: 'Pasti da confermare', appointments: 'Prossimi appuntamenti', recent: 'Ultimi allenamenti' };
 
+export function migrateSupersets(workout) {
+  const groups = new Map();
+  for (const exercise of workout.exercises) {
+    const group = exercise.group.trim();
+    if (!group || exercise.supersetPartner !== undefined) continue;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(exercise);
+  }
+  for (const exercises of groups.values()) {
+    if (exercises.length === 2) {
+      const [first, second] = exercises;
+      first.supersetPartner = second.id;
+      second.supersetPartner = first.id;
+      first.group = second.group = '';
+    } else {
+      for (const exercise of exercises) exercise.supersetPartner = null;
+    }
+  }
+}
+
 export const initialState = () => ({
   version: 1, workouts: [], routines: [], weights: [], foods: [], favorites: [], mealPlan: [], workoutProgram: [], shoppingChecks: [],
   draft: null, timer: null, mealPlanModes: [], mealDayTypes: [], mealDayAssignments: [], appointments: [],
@@ -46,11 +66,14 @@ const set = value => entry(value, item =>
   (item.done === undefined || typeof item.done === 'boolean'));
 const exercise = value => entry(value, item =>
   string(item.name) && string(item.group) && ['load', 'reps', 'time', 'distance'].includes(item.metric) &&
+  (item.supersetPartner === undefined || optional(item.supersetPartner, string)) &&
   list(item.sets, set));
 const workout = value => entry(value, item =>
   string(item.name) && ['Sala pesi', 'Circuito', 'Cardio', 'Altro'].includes(item.type) &&
   date(item.date) && string(item.note) && number(item.rounds) && number(item.elapsed) &&
   optional(item.started, number) && list(item.exercises, exercise) &&
+  item.exercises.every(row => row.supersetPartner == null || item.exercises.some(partner =>
+    partner !== row && partner.id === row.supersetPartner && partner.supersetPartner === row.id)) &&
   (item.circuitEntry === undefined || ['total', 'per-round'].includes(item.circuitEntry)) &&
   (item.gps === undefined || (object(item.gps) && ['meters', 'seconds', 'splitSeconds'].every(key => number(item.gps[key])) &&
     Array.isArray(item.gps.splits) && item.gps.splits.every(number) && typeof item.gps.partial === 'boolean')) &&
@@ -116,6 +139,9 @@ export function validateBackup(value) {
     throw new Error('Il file non è un backup FitLog valido.');
   }
   const defaults = initialState();
+  for (const workout of [...value.workouts, ...value.routines, value.draft]) {
+    if (workout) migrateSupersets(workout);
+  }
   return { ...defaults, ...value, mealPlan: value.mealPlan ?? [], workoutProgram: value.workoutProgram ?? [],
     shoppingChecks: value.shoppingChecks ?? [], backupStatus: { ...defaults.backupStatus, ...value.backupStatus } };
 }

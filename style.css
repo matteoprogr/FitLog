@@ -149,6 +149,8 @@ textarea { resize: vertical; }
 .meal-status.skipped { background: #eeeae2; color: var(--muted); }
 .exercise-content > * + * { margin-top: .75rem; }
 .exercise-heading { width: 100%; justify-content: flex-start; }
+.exercise-heading small { font-weight: normal; }
+.circuit-fields { display: grid; gap: .55rem; max-width: 22rem; margin-block: .6rem; }
 .disclosure-toggle { min-height: 2.75rem; max-width: 100%; padding: .3rem 0; background: transparent; color: var(--ink); text-align: start; overflow-wrap: anywhere; }
 .disclosure-toggle::before { content: ''; flex: none; width: 0; height: 0; border-block: .3em solid transparent; border-inline-start: .45em solid currentColor; }
 .disclosure-toggle[aria-expanded=true]::before { transform: rotate(90deg); }
@@ -158,7 +160,9 @@ textarea { resize: vertical; }
 .cardio-stats > div { background: #e8f3ed; border-radius: .65rem; padding: .65rem; min-width: 0; }
 .cardio-stats strong { display: block; color: #183c36; overflow-wrap: anywhere; }
 .cardio-history { flex-basis: 100%; width: 100%; }
-.with-menu.card .exercise-content > .actions > .action-menu { position: absolute; top: .9rem; right: 1.15rem; }
+.superset-card > h2 { margin: 0; }
+.superset-exercise { padding-block-start: .55rem; }
+.superset-exercise + .superset-exercise { border-top: 1px solid var(--line); }
 .info-content { display: grid; gap: .75rem; }
 .info-content section > * + * { margin-top: .45rem; }
 .info-content section + section { padding-top: .75rem; border-top: 1px solid var(--line); }

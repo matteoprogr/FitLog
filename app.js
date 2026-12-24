@@ -1,4 +1,4 @@
-import { homeCards, initialState, navigationSections, openStorage, validateBackup } from './storage.js';
+import { homeCards, initialState, migrateSupersets, navigationSections, openStorage, validateBackup } from './storage.js';
 import { clock, elapsed, setupTimer } from './timer.js';
 import { clearMealPlanFrom, mealPlanMode, mealsForDate, plannedVersion, removeDailyMeal, setDailyOverride, setDailySkip, setPlannedVersion, setRecurringMeal, weekday } from './meal-plan.js';
 import { DAYS, SET_KINDS, WORKOUT_TYPES, customMealPlanExample, importFormats, parseImport, workoutProgramExample } from './imports.js';
@@ -134,6 +134,9 @@ let planDay = null;
 let planType = '';
 let appointmentEdit = '';
 const expandedExercises = new Set();
+const visibleSupersets = new WeakMap();
+let supersetEditor = null;
+const visibleRpe = new WeakMap();
 const expandedHistories = new Set();
 const android = window.FitLogAndroid;
 let cardioSaving = false;
@@ -431,6 +434,41 @@ function setSummary(set, metric) {
   return [set.seconds === '' ? '' : clock(set.seconds), set.distance === '' ? '' : `${fmt.format(set.distance)} km`].filter(Boolean).join(' · ');
 }
 
+const exerciseName = exercise => exercise.name.trim() || 'Esercizio';
+const supersetPartner = (workout, exercise) => workout.exercises.find(row => row.id === exercise.supersetPartner);
+
+function unlinkSuperset(workout, exercise) {
+  const partner = supersetPartner(workout, exercise);
+  if (partner?.supersetPartner === exercise.id) delete partner.supersetPartner;
+  delete exercise.supersetPartner;
+  exercise.group = '';
+}
+
+function supersetSelector(workout, exercise, partner) {
+  const candidates = workout.exercises.flatMap((row, index) => {
+    if (row === exercise) return [];
+    const linked = supersetPartner(workout, row);
+    const currentGroup = linked && linked !== exercise ? ` · con ${exerciseName(linked)}` : row.group.trim() ? ` · gruppo ${row.group.trim()}` : '';
+    return [[row.id, `${index + 1}. ${exerciseName(row)}${currentGroup}`]];
+  });
+  return `<div class="stack"><label>Esercizio in superserie <select data-superset-select>
+    ${options(Object.fromEntries([['', 'Seleziona esercizio'], ...candidates]), partner?.id ?? '')}</select></label>
+    <div class="actions">${button('Collega esercizi', 'link-superset', '', '')}${button('Annulla', 'cancel-superset')}</div></div>`;
+}
+
+function workoutExerciseBlocks(workout, renderExercise) {
+  const shown = new Set();
+  return workout.exercises.map(exercise => {
+    if (shown.has(exercise.id)) return '';
+    const partner = supersetPartner(workout, exercise);
+    if (partner === exercise || partner?.supersetPartner !== exercise.id) return renderExercise(exercise);
+    shown.add(exercise.id);
+    shown.add(partner.id);
+    return `<section class="card superset-card"><h2>Superserie</h2>
+      ${renderExercise(exercise, true)}${renderExercise(partner, true)}</section>`;
+  }).join('');
+}
+
 function workoutForm(item, isRoutine) {
   const setField = (label, key, set, step, max) => numeric(label, key, set[key], 0, step, max);
   return `${intro(isRoutine ? 'Scheda di allenamento' : state.workouts.some(row => row.id === item.id) ? 'Dettagli sessione' : 'Sessione di allenamento')}
@@ -440,44 +478,56 @@ function workoutForm(item, isRoutine) {
         <label>Tipologia <select name="type">${options(choices(types), item.type)}</select></label>
         ${isRoutine ? '' : required(field('Data', 'date', item.date, 'type="date"'))}
       </div>
-      <div class="fields">${item.type === 'Circuito' ? `${numeric('Giri', 'rounds', item.rounds || '', item.circuitEntry === 'per-round' ? 1 : 0, 1)}
+      ${item.type === 'Circuito' ? `<div class="circuit-fields">${numeric('Giri', 'rounds', item.rounds || '', item.circuitEntry === 'per-round' ? 1 : 0, 1)}
         <label>Le serie registrate coprono <select name="circuit-entry">${options({
           total: 'Tutto il circuito', 'per-round': 'Un giro da ripetere'
-        }, item.circuitEntry ?? 'total')}</select></label>` : ''}
-      ${isRoutine ? '' : numeric('Tempo accumulato (min, modificabile)', 'minutes', Math.round(item.elapsed / .6) / 100, 0, 'any')}</div>
-      ${item.type === 'Circuito' && item.circuitEntry === 'per-round' ? '<small>Le misure delle serie saranno moltiplicate per il numero di giri.</small>' : ''}
+        }, item.circuitEntry ?? 'total')}</select></label>
+        ${item.circuitEntry === 'per-round' ? '<small>Le misure delle serie saranno moltiplicate per il numero di giri.</small>' : ''}</div>` : ''}
+      ${isRoutine ? '' : `<div class="fields">${numeric('Tempo accumulato (min, modificabile)', 'minutes', Math.round(item.elapsed / .6) / 100, 0, 'any')}</div>`}
       ${isRoutine ? '' : `<div class="actions"><strong id="workout-clock">${clock(elapsed(item))}</strong>
         ${button(item.started === null ? 'Avvia cronometro' : 'Pausa cronometro', 'workout-clock')}</div>`}
       <label>Note <textarea name="note" rows="2">${esc(item.note)}</textarea></label>
       ${isRoutine ? '' : actionMenu('allenamento', button('Torna alle schede', 'leave-workout'),
         button('Scarta bozza', 'discard', '', 'danger'))}
       </section>
-      ${item.exercises.map(exercise => {
+      ${workoutExerciseBlocks(item, (exercise, paired) => {
         const previous = isRoutine ? null : lastExercise(exercise.name, item.id);
         const expanded = expandedExercises.has(exercise.id);
-        const name = esc(exercise.name || 'Esercizio');
-        return `<section class="card with-menu" data-exercise="${esc(exercise.id)}">
-          <button type="button" class="disclosure-toggle exercise-heading" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expanded}">${name}</button>
+        const name = esc(exerciseName(exercise));
+        const partner = supersetPartner(item, exercise);
+        const group = exercise.group.trim();
+        const linked = Boolean(partner || group);
+        const showSuperset = linked && (visibleSupersets.get(exercise) ?? true);
+        const showRpe = visibleRpe.get(exercise) ?? exercise.sets.some(set => set.rpe !== '');
+        return `<section class="${paired ? 'superset-exercise' : 'card'} with-menu" data-exercise="${esc(exercise.id)}">
+          <button type="button" class="disclosure-toggle exercise-heading" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expanded}">${name}${showSuperset ? `<small>Superserie ${partner ? 'con ' + esc(exerciseName(partner)) : esc(group)}</small>` : ''}</button>
           <div class="exercise-content" ${expanded ? '' : 'hidden'}>
           <div class="fields">${required(field('Esercizio', 'exercise-name', exercise.name, 'maxlength="100" placeholder="Es. Squat"'))}
             <label>Misura <select name="metric">${options(metrics, exercise.metric)}</select></label>
-            ${field('Superserie', 'group', exercise.group, 'placeholder="Es. A" maxlength="24"')}
             ${numeric('Recupero (s)', 'rest', exercise.rest, 0, 1, 86400)}
           </div>
+          ${supersetEditor === exercise ? supersetSelector(item, exercise, partner) : ''}
           <small data-previous ${previous ? '' : 'hidden'}>${previous ? `Ultima sessione · ${completed(previous).map(set => setSummary(set, previous.metric)).join(' / ')}` : ''}</small>
           <div>${exercise.sets.map((set, index) => `<div class="set with-menu" data-set="${esc(set.id)}">
             <small>Serie ${index + 1}</small>
             ${exercise.metric === 'load' ? setField('kg', 'load', set, 'any') : ''}
             ${['load', 'reps'].includes(exercise.metric) ? setField('Rip.', 'reps', set, 1) : setField('Secondi', 'seconds', set, 'any')}
             ${exercise.metric === 'distance' ? setField('km', 'distance', set, 'any') : ''}
-            ${isRoutine ? '' : setField('RPE', 'rpe', set, '0.5', 10)}
+            ${showRpe ? setField('RPE', 'rpe', set, '0.5', 10) : ''}
             <label>Tipo <select name="kind">${options(choices(SET_KINDS), set.kind ?? 'Normale')}</select></label>
             ${actionMenu('serie ' + (index + 1), button('Elimina serie', 'remove-set', '', 'danger'))}</div>`).join('')}</div>
           <div class="actions">${button('Aggiungi serie', 'add-set')}
-            ${isRoutine ? '' : `<button type="button" class="secondary" data-action="exercise-rest" aria-label="Avvia recupero" title="Avvia recupero" ${exercise.rest > 0 ? '' : 'hidden'}>◷</button>`}
-            ${actionMenu(exercise.name || 'esercizio', button('Rimuovi esercizio', 'remove-exercise', '', 'danger'))}</div></div>
+            ${isRoutine ? '' : `<button type="button" class="secondary" data-action="exercise-rest" aria-label="Avvia recupero" title="Avvia recupero" ${exercise.rest > 0 ? '' : 'hidden'}>◷</button>`}</div></div>
+          ${actionMenu(exercise.name || 'esercizio',
+              button(linked ? 'Cambia superserie' : 'Imposta superserie', 'open-superset'),
+              ...(linked ? [
+                button(showSuperset ? 'Nascondi superserie' : 'Mostra superserie', showSuperset ? 'hide-superset' : 'show-superset'),
+                button('Rimuovi superserie', 'remove-superset')
+              ] : []),
+              showRpe ? button('Nascondi RPE', 'hide-rpe') : button('Mostra RPE', 'show-rpe'),
+              button('Rimuovi esercizio', 'remove-exercise', '', 'danger'))}
         </section>`;
-      }).join('')}
+      })}
       <section class="card actions${isRoutine ? '' : ' workout-footer'}">${button('Aggiungi esercizio', 'add-exercise')}
         <button type="submit">${isRoutine ? 'Salva scheda' : 'Salva allenamento'}</button>
         ${isRoutine ? button('Annulla', 'leave-workout') : ''}</section>
@@ -1367,7 +1417,7 @@ const infoSections = [
     ['Cardio GPS', 'Nell’app Android scegli corsa, camminata o bicicletta e avvia il GPS consentendo la posizione precisa. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo e velocità media e tempi dei singoli chilometri nello storico. Se il segnale si interrompe, le statistiche sono segnalate come parziali.'],
     ['Avvio e salvataggio', 'Scegli Avvia ora, una scheda salvata o una sessione del programma. Per inserire un allenamento già svolto usa Registra a posteriori e imposta data e tempo. Puoi scegliere Sala pesi, Circuito, Cardio o Altro e aggiungere note.', 'Il cronometro della sessione può essere avviato e sospeso. Salva allenamento registra la sessione nello storico. Il menu ⋯ nel primo riquadro permette di tornare alle schede e riprendere la bozza più avanti oppure scartarla con conferma.'],
     ['Schede e programma', 'Crea una scheda riutilizzabile oppure usa Importa scheda o programma per caricare un JSON. Il programma settimanale consente di assegnare una o più schede ai giorni e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente.', 'Seleziona la data del programma per vedere le schede previste, avviare o registrare una sessione passata e aprire una già completata. Le sessioni sono legate alla data scelta.'],
-    ['Esercizi e serie', 'Le card degli esercizi sono compresse all’apertura. Usa Espandi per inserire i dati e Comprimi per ridurre lo spazio occupato. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Puoi inserire recupero, RPE, superserie e il tipo di serie. Gli esercizi già svolti mostrano i valori della sessione precedente.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
+    ['Esercizi e serie', 'Tocca il nome dell’esercizio o la freccia per aprire o chiudere la card. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Dal menu ⋯ puoi mostrare o nascondere RPE. I valori già inseriti si conservano.', 'Nel menu ⋯ scegli Imposta superserie, seleziona un altro esercizio della scheda e premi Collega esercizi. Puoi cambiare o rimuovere il collegamento da entrambi gli esercizi.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
     ['Recuperi e timer', 'Imposta i secondi di recupero nell’esercizio e usa l’icona del cronometro per avviarli. Il Timer in alto offre cronometro, conto alla rovescia e intervalli lavoro/pausa, con avvio, pausa e azzeramento. Gli avvisi a schermo bloccato dipendono dal browser e dal dispositivo.'],
     ['Storico', 'Espandi lo storico per filtrare per tipologia di allenamento e scorrere dieci voci per pagina con le frecce. Comprimi richiude la card. Il menu ⋯ permette di modificare, duplicare, creare una scheda da una sessione salvata o eliminarla.']],
   ['peso', 'Peso', 'Registra il peso e confronta l’andamento con le calorie assunte.',
@@ -1581,6 +1631,7 @@ function saveImportedFile(draft, date) {
             rest: exercise.restSeconds ?? 0, sets: exercise.sets.map(set => ({ ...baseSet(), load: set.loadKg ?? '',
               reps: set.reps ?? '', seconds: set.durationSeconds ?? '', distance: set.distanceKm ?? '', kind: set.kind })) })) };
         imported.set(signature, routine.id);
+        migrateSupersets(routine);
         state.routines.push(routine);
       }
       if (day !== null && addProgramRoutine(DAYS.indexOf(day), imported.get(signature))) assignments++;
@@ -1976,6 +2027,65 @@ view.addEventListener('click', async event => {
       if (exercise.rest > 0) timer.recover(exercise.rest);
       return;
     }
+    case 'open-superset': {
+      if (item.exercises.length < 2) return notify('Aggiungi un secondo esercizio per impostare una superserie.');
+      [supersetEditor] = findSet(trigger, item);
+      expandedExercises.add(supersetEditor.id);
+      render();
+      return view.querySelector('[data-superset-select]')?.focus();
+    }
+    case 'cancel-superset':
+      supersetEditor = null;
+      return render();
+    case 'link-superset': {
+      const [exercise] = findSet(trigger, item);
+      const targetId = trigger.closest('[data-exercise]').querySelector('[data-superset-select]').value;
+      const target = item.exercises.find(row => row.id === targetId && row !== exercise);
+      if (!target) return notify('Seleziona un altro esercizio della scheda.');
+      const current = supersetPartner(item, exercise);
+      if (current === target) {
+        supersetEditor = null;
+        visibleSupersets.set(exercise, true);
+        return render();
+      }
+      const links = [[exercise, current], [target, supersetPartner(item, target)]].flatMap(([row, partner]) => {
+        if (partner) return [`${exerciseName(row)} con ${exerciseName(partner)}`];
+        const group = row.group.trim();
+        return group ? [`${exerciseName(row)} nel gruppo ${group}`] : [];
+      });
+      if (links.length && !await confirmAction(trigger, 'Sostituire la superserie?', 'Sostituisci', `Verranno modificati questi collegamenti (${links.join(' · ')}).`)) return;
+      if (activeWorkout() !== item || supersetEditor !== exercise) return;
+      unlinkSuperset(item, exercise);
+      unlinkSuperset(item, target);
+      exercise.supersetPartner = target.id;
+      target.supersetPartner = exercise.id;
+      visibleSupersets.set(exercise, true);
+      visibleSupersets.set(target, true);
+      supersetEditor = null;
+      break;
+    }
+    case 'remove-superset': {
+      const [exercise] = findSet(trigger, item);
+      unlinkSuperset(item, exercise);
+      supersetEditor = null;
+      break;
+    }
+    case 'show-superset':
+    case 'hide-superset':
+    case 'show-rpe':
+    case 'hide-rpe': {
+      const [exercise] = findSet(trigger, item);
+      const isSuperset = action.endsWith('superset');
+      const show = action.startsWith('show-');
+      (isSuperset ? visibleSupersets : visibleRpe).set(exercise, show);
+      if (show && !isSuperset) expandedExercises.add(exercise.id);
+      render();
+      const section = view.querySelector(`[data-exercise="${CSS.escape(exercise.id)}"]`);
+      const menu = section?.querySelector(':scope > .action-menu > summary');
+      if (!show || isSuperset) return menu?.focus({ preventScroll: true });
+      (section?.querySelector('[name="rpe"]') ?? section?.querySelector('[data-action="add-set"]'))?.focus();
+      return;
+    }
     case 'add-exercise':
       item.exercises.push({ id: id(), name: '', group: '', rest: 0,
         metric: item.type === 'Cardio' ? 'distance' : 'load', sets: [baseSet()] });
@@ -1994,6 +2104,8 @@ view.addEventListener('click', async event => {
     }
     case 'remove-exercise': {
       const [exercise] = findSet(trigger, item);
+      unlinkSuperset(item, exercise);
+      if (supersetEditor === exercise) supersetEditor = null;
       remove(item.exercises, exercise.id);
       expandedExercises.delete(exercise.id);
       break;
@@ -2184,7 +2296,7 @@ function readWorkoutInput(target) {
     if (item.started !== null) item.started = Date.now();
   }
   if (name === 'exercise-name') exercise.name = value;
-  if (name === 'metric' || name === 'group') exercise[name] = value;
+  if (name === 'metric') exercise.metric = value;
   if (name === 'rest') {
     exercise.rest = Number(value);
     const recovery = target.closest('[data-exercise]').querySelector('[data-action="exercise-rest"]');
@@ -2269,7 +2381,7 @@ view.addEventListener('change', ({ target }) => {
     return;
   }
   if (target.closest('#workout-form')) {
-    if (target.matches('select')) readWorkoutInput(target);
+    if (target.matches('select[name]')) readWorkoutInput(target);
     if (['type', 'metric', 'circuit-entry'].includes(target.name)) render();
     if (target.name === 'exercise-name') {
       const item = activeWorkout();
@@ -2545,6 +2657,7 @@ view.addEventListener('submit', async event => {
     assignNewRoutine = false;
     workoutEditor = '';
     routine = null;
+    supersetEditor = null;
     return saveAndRender(message);
   }
   if (form.id === 'weight-form') {
@@ -2754,6 +2867,7 @@ standalone.addEventListener('change', refreshInstallCard);
 
 window.addEventListener('hashchange', () => {
   if (!ready) return;
+  supersetEditor = null;
   closeMore();
   if (confirmDialog.open) confirmDialog.close('cancel');
   if (appointmentPicker.open) appointmentPicker.close();
@@ -2770,6 +2884,9 @@ async function start() {
     state.mealPlan ??= [];
     state.shoppingChecks ??= [];
     state.workoutProgram ??= [];
+    for (const workout of [...state.workouts, ...state.routines, state.draft]) {
+      if (workout) migrateSupersets(workout);
+    }
     state.backupStatus.frequency ??= 'weekly';
     if (state.backupStatus.firstChange === null && [state.workouts, state.weights, state.foods, state.mealPlan, state.routines, state.shoppingChecks].some(rows => rows.length)) {
       state.backupStatus.firstChange = state.backupStatus.lastChange = Date.now();

@@ -212,22 +212,56 @@ function cardioStats(gps) {
   const pace = km > 0 ? clock(Math.round(gps.seconds / km)) + ' min/km' : '—';
   const speed = gps.seconds > 0 ? `${fmt.format(km * 3600 / gps.seconds)} km/h` : '—';
   const current = gps.status === 'running' ? `<div><small>Velocità attuale</small><strong>${fmt.format(gps.speed || 0)} km/h</strong></div><div><small>Passo attuale</small><strong>${gps.speed > 0 ? clock(Math.round(3600 / gps.speed)) + ' min/km' : '—'}</strong></div>` : '';
-  const best = gps.splits.length ? `<p>Chilometro più veloce <strong>${clock(Math.round(Math.min(...gps.splits)))}</strong></p>` : '';
+  const bestSeconds = gps.splits.reduce((best, seconds) => seconds > 0 ? Math.min(best, seconds) : best, Infinity);
+  const best = Number.isFinite(bestSeconds) ? `<div class="cardio-best"><span>Chilometro più veloce:</span><strong>${clock(Math.round(bestSeconds))} min/km</strong><strong>${fmt.format(3600 / bestSeconds)} km/h</strong></div>` : '';
   return `<div class="cardio-stats"><div><small>Distanza</small><strong>${fmt.format(km)} km</strong></div><div><small>Tempo attivo</small><strong>${clock(Math.floor(gps.seconds))}</strong></div><div><small>Passo medio</small><strong>${pace}</strong></div><div><small>Velocità media</small><strong>${speed}</strong></div>${current}</div>${best}${gps.partial ? '<p class="muted">Rilevazione parziale: il segnale GPS è stato interrotto o impreciso.</p>' : ''}`;
 }
 
-function cardioSplits(gps) {
-  const rows = gps.splits.map((seconds, index) => `<li>Km ${index + 1} <strong>${clock(Math.round(seconds))}</strong></li>`);
+function splitChart(splits, mode, measure) {
+  const speed = measure === 'speed';
+  const unit = speed ? 'km/h' : 'min/km';
+  const valueLabel = value => speed ? fmt.format(value) : clock(Math.round(value * 60));
+  const values = splits.map(({ km, seconds }) => seconds > 0 ? speed ? km * 3600 / seconds : seconds / km / 60 : null);
+  const max = values.reduce((limit, value) => Math.max(limit, value ?? 0), 0);
+  if (!max) return empty('Nessun intertempo con durata disponibile.');
+  const step = 510 / splits.length;
+  const x = index => 100 + step * (index + .5);
+  const y = value => 280 - value / max * 235;
+  const width = Math.min(step * .72, 44);
+  const ticks = Array.from({ length: 5 }, (_, index) => max * index / 4);
+  return `<div class="chart-frame split-chart ${mode === 'bars' ? 'split-chart-bars' : ''}"><svg class="chart" viewBox="0 0 640 320" role="group" aria-label="Intertempi in ${unit}">
+    ${ticks.map(value => `<line x1="100" x2="610" y1="${y(value)}" y2="${y(value)}" stroke="#dce5da"/><text class="chart-axis" x="92" y="${y(value)}" text-anchor="end" dominant-baseline="middle">${valueLabel(value)}</text>`).join('')}
+    ${mode === 'line' ? `<path d="${values.map((value, i) => value === null ? '' : `${i && values[i - 1] !== null ? 'L' : 'M'}${x(i)} ${y(value)}`).join(' ')}" fill="none" stroke="#245c4e" stroke-width="3"/>` : ''}
+    ${splits.map(({ label, km, seconds, fastest, partial }, i) => {
+      const value = values[i];
+      const description = esc(`${label} · ${fmt.format(km)} km · ${clock(Math.round(seconds))}${value === null ? '' : ` · ${clock(Math.round(seconds / km))} min/km · ${fmt.format(km * 3600 / seconds)} km/h`}${fastest ? ' · Intertempo più veloce' : ''}`);
+      const color = partial ? '#76512d' : fastest ? '#a34a24' : '#245c4e';
+      return `${i % Math.ceil(splits.length / 6) === 0 || partial ? `<text class="chart-axis" x="${x(i)}" y="308" text-anchor="middle">${partial ? 'Parz.' : i + 1}</text>` : ''}
+        ${value === null ? '' : `<g class="chart-point" tabindex="0" role="button" aria-expanded="false" aria-label="${description}" data-point="${description}">
+        ${mode === 'line' ? `<circle class="point-hit" cx="${x(i)}" cy="${y(value)}" r="15" fill="transparent"/><circle class="point-dot" cx="${x(i)}" cy="${y(value)}" r="5" fill="${color}"/>` :
+        `<rect class="point-dot split-bar${fastest ? ' split-bar-fastest' : partial ? ' split-bar-partial' : ''}" x="${x(i) - width / 2}" y="${y(value)}" width="${width}" height="${280 - y(value)}" rx="${Math.min(8, width / 2)}"/>`}<title>${description}</title></g>`}`;
+    }).join('')}</svg><div class="point-label" role="status" hidden></div></div>`;
+}
+
+function cardioSplits(gps, activity) {
+  const fastest = gps.splits.reduce((best, seconds, i) => seconds > 0 && (best < 0 || seconds < gps.splits[best]) ? i : best, -1);
+  const splits = gps.splits.map((seconds, i) => ({ label: `Km ${i + 1}`, km: 1, seconds, fastest: i === fastest }));
   const remainder = gps.meters / 1000 - gps.splits.length;
-  if (remainder > .001) rows.push(`<li>Ultimi ${fmt.format(remainder)} km <strong>${clock(Math.max(0, Math.round(gps.seconds - gps.splitSeconds)))}</strong></li>`);
-  return rows.length ? `<details><summary>Tempi per chilometro</summary><ul class="chart-values">${rows.join('')}</ul></details>` : '';
+  if (remainder > .001) splits.push({ label: `Ultimi ${fmt.format(remainder)} km`, km: remainder, seconds: Math.max(0, gps.seconds - gps.splitSeconds), partial: true });
+  if (!splits.length) return '';
+  const measure = activity === 'Bicicletta' ? 'speed' : 'pace';
+  return `<details data-split-chart="${esc(JSON.stringify(splits))}"><summary>Tempi per chilometro</summary>
+    <div class="fields"><label>Grafico <select data-split-mode>${options({ bars: 'Barre', line: 'Linea' }, 'bars')}</select></label>
+      <label>Misura <select data-split-measure>${options({ pace: 'Passo', speed: 'Velocità' }, measure)}</select></label></div>
+    <div data-split-output>${splitChart(splits, 'bars', measure)}</div>
+    <ul class="chart-values">${splits.map(({ label, seconds }) => `<li>${esc(label)} <strong>${clock(Math.round(seconds))}</strong></li>`).join('')}</ul></details>`;
 }
 
 function cardioCard(gps = cardioState()) {
   if (!android) return `<section class="card"><h2>Cardio GPS</h2><p>Traccia corsa, camminata e bicicletta anche a schermo spento con l’app Android.</p>${apkLink}</section>`;
   const status = gps.status;
   if (!status || status === 'idle') return `<section class="card" id="cardio-card" data-status="idle"><h2>Cardio GPS</h2><label>Attività <select id="cardio-activity">${options(choices(['Corsa', 'Camminata', 'Bicicletta']), cardioActivity)}</select></label>${button('Avvia GPS', 'gps-start', '', '')}</section>`;
-  return `<section class="card" id="cardio-card" data-status="${esc(status)}"><h2>Cardio GPS · ${esc(gps.activity)}</h2><p id="cardio-signal" role="status">${esc(gps.signal)}</p><div id="cardio-live">${cardioStats(gps)}</div>${status === 'finished' ? cardioSplits(gps) : ''}<div class="actions">${status === 'running' ? button('Pausa', 'gps-pause') : status === 'paused' ? button('Riprendi', 'gps-resume', '', '') : ''}${status === 'finished' ? button('Salva allenamento', 'gps-save', '', '') + button('Scarta', 'gps-clear', '', 'danger') : button('Termina', 'gps-finish', '', '')}</div></section>`;
+  return `<section class="card" id="cardio-card" data-status="${esc(status)}"><h2>Cardio GPS · ${esc(gps.activity)}</h2><p id="cardio-signal" role="status">${esc(gps.signal)}</p><div id="cardio-live">${cardioStats(gps)}</div>${status === 'finished' ? cardioSplits(gps, gps.activity) : ''}<div class="actions">${status === 'running' ? button('Pausa', 'gps-pause') : status === 'paused' ? button('Riprendi', 'gps-resume', '', '') : ''}${status === 'finished' ? button('Salva allenamento', 'gps-save', '', '') + button('Scarta', 'gps-clear', '', 'danger') : button('Termina', 'gps-finish', '', '')}</div></section>`;
 }
 
 function updateCardio() {
@@ -397,7 +431,7 @@ function workoutRow(item, kind) {
     <div class="actions">${isRoutine ? button('Avvia', 'start-routine', item.id, '') : ''}
     ${actionMenu(item.name, button('Modifica', `edit-${kind}`, item.id),
       ...(isRoutine ? [] : [button('Duplica', 'duplicate', item.id), button('Crea scheda', 'make-routine', item.id)]),
-      button('Elimina', `delete-${kind}`, item.id, 'danger'))}</div>${!isRoutine && item.gps ? `<div class="cardio-history">${cardioStats(item.gps)}${cardioSplits(item.gps)}</div>` : ''}</div>`;
+      button('Elimina', `delete-${kind}`, item.id, 'danger'))}</div>${!isRoutine && item.gps ? `<details class="cardio-history"><summary>Dettagli GPS</summary>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}</details>` : ''}</div>`;
 }
 
 function workouts() {
@@ -559,24 +593,27 @@ function openDraft(item) {
   else location.hash = 'allenamenti';
 }
 
-function chartAxis(points, unit, integerTicks, top) {
+function chartAxis(points, unit, integerTicks, top, paceScale = false) {
   if (!points.length) return null;
   const max = points.reduce((highest, point) => Math.max(highest, point.value), -Infinity);
   const min = points.reduce((lowest, point) => Math.min(lowest, point.value), Infinity);
-  const paddedLow = unit === 'kg' ? min - Math.max((max - min) * .1, .2) : 0;
+  const paddedLow = paceScale ? min * .85 : unit === 'kg' ? min - Math.max((max - min) * .1, .2) : 0;
   const paddedHigh = max + Math.max((max - paddedLow) * .12, unit === 'kg' ? .2 : 1);
   const low = integerTicks ? Math.max(0, Math.floor(paddedLow)) : paddedLow;
   const step = integerTicks ? Math.max(1, Math.ceil((paddedHigh - low) / 3)) : (paddedHigh - low) / 3;
   const high = low + 3 * step;
   const ticks = Array.from({ length: 4 }, (_, index) => {
     const value = low + index * step;
-    return { value, label: fmt.format(value) };
+    return { value, label: paceScale ? clock(Math.round(value * 60)) : fmt.format(value) };
   });
   const margin = Math.min(196, Math.max(...ticks.map(tick => tick.label.length)) * 16 + 14);
-  return { ticks, margin, y: value => 296 - (296 - top) * (value - low) / (high - low) };
+  return { ticks, margin, y: value => {
+    const position = (value - low) / (high - low);
+    return paceScale ? top + (296 - top) * position : 296 - (296 - top) * position;
+  } };
 }
 
-function chart(key, series, unit, range, { bySession = false, integerTicks = false, secondaryUnit } = {}) {
+function chart(key, series, unit, range, { bySession = false, integerTicks = false, secondaryUnit, paceSpeedScale = false } = {}) {
   const values = series.flatMap(line => line.points).sort((a, b) => a.date.localeCompare(b.date));
   if (!values.length) return empty('Nessun dato per questa vista.');
   const firstDate = bySession ? values[0].date : range.start;
@@ -584,19 +621,23 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
   const start = parseDay(firstDate).getTime();
   const end = parseDay(lastDate).getTime();
   const secondaryPoints = series.filter(line => line.secondary).flatMap(line => line.points);
-  const top = secondaryPoints.length ? 60 : 35;
-  const primary = chartAxis(series.filter(line => !line.secondary).flatMap(line => line.points), unit, integerTicks, top);
-  const secondary = chartAxis(secondaryPoints, secondaryUnit, true, top);
+  const top = secondaryPoints.length || paceSpeedScale ? 60 : 35;
+  const primary = chartAxis(series.filter(line => !line.secondary).flatMap(line => line.points), unit, integerTicks, top, paceSpeedScale);
+  const secondary = paceSpeedScale ? { ...primary, ticks: primary.ticks.map(({ value }) => ({ value, label: fmt.format(60 / value) })) } :
+    chartAxis(secondaryPoints, secondaryUnit, true, top);
   const left = Math.max(106, primary?.margin ?? 0);
   const right = secondary ? 640 - Math.max(90, secondary.margin) : 612;
   const middle = (left + right) / 2;
+  const sessionCount = bySession ? Math.max(...series.map(line => line.points.length)) : 0;
   const x = (date, index) => {
-    if (bySession) return values.length === 1 ? middle : left + (right - left) * index / (values.length - 1);
+    if (bySession) return sessionCount === 1 ? middle : left + (right - left) * index / (sessionCount - 1);
     return start === end ? middle : left + (right - left) * (parseDay(date).getTime() - start) / (end - start);
   };
   const pointLabel = point => dateRangeLabel(point.date, point.end ?? point.date) + (point.name ? ' · ' + point.name : '');
   const lineUnit = line => line.secondary ? secondaryUnit : unit;
-  const pointDetail = (line, point) => `${pointLabel(point)} · ${line.name} · ${fmt.format(point.value)} ${lineUnit(line)}` +
+  const pointDetail = (line, point) => `${pointLabel(point)} · ${paceSpeedScale ?
+    `${clock(Math.round(point.value * 60))} min/km · ${fmt.format(60 / point.value)} km/h` :
+    `${line.name} · ${fmt.format(point.value)} ${lineUnit(line)}`}` +
     (point.sessions ? ` · ${point.sessions} ${point.sessions === 1 ? 'sessione' : 'sessioni'}` : '') +
     (point.partial ? ' · Totale parziale' : '') + (point.note ? ` · ${point.note}` : '');
   const rows = series.flatMap(line => line.points.map(point => ({ date: point.date, label: pointDetail(line, point) })));
@@ -629,7 +670,7 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
     <text class="chart-axis" x="${secondary ? 12 : left}" y="337">${dateLabel(firstDate)}</text>
     ${firstDate !== lastDate ? `<text class="chart-axis" x="${secondary ? 628 : right}" y="337" text-anchor="end">${dateLabel(lastDate)}</text>` : ''}
     </svg><div class="point-label" role="status" hidden></div></div>
-    <ul class="chart-values">${series.map((line, index) => `<li><span style="color:${colorFor(line, index)}" aria-hidden="true">●</span> ${esc(line.name)} (${esc(lineUnit(line))})</li>`).join('')}
+    <ul class="chart-values">${series.map((line, index) => `<li><span style="color:${colorFor(line, index)}" aria-hidden="true">●</span> ${esc(line.name)} (${esc(paceSpeedScale ? unit + ' e ' + secondaryUnit : lineUnit(line))})</li>`).join('')}
     ${values.some(point => point.partial) ? '<li><span class="chart-axis-secondary" aria-hidden="true">○</span> Totale parziale</li>' : ''}</ul>
     <details><summary>Dati del grafico</summary><div data-chart-data>${chartDataPage(key)}</div></details>`;
 }
@@ -865,10 +906,11 @@ function planMealForm() {
     <label>Descrizione <textarea name="note" rows="2" placeholder="Es. Yogurt con avena e frutta">${esc(meal.note)}</textarea></label>
     ${meal.items.length ? '<small>Modifica la quantità per ricalcolare automaticamente i nutrienti già inseriti.</small>' : ''}
     ${meal.items.map((item, index) => `<div class="entry with-menu">
+      <details ${item.name ? '' : 'open'}><summary>${esc(item.name || 'Nuovo alimento')}</summary>
       <div class="fields">${required(field('Alimento', `item-name-${index}`, item.name))}
         ${portionFields(item, `-${index}`)}
         ${numeric('Energia (kcal)', `item-kcal-${index}`, item.kcal)}${numeric('Proteine (g)', `item-protein-${index}`, item.protein)}
-        ${numeric('Carboidrati (g)', `item-carbs-${index}`, item.carbs)}${numeric('Grassi (g)', `item-fat-${index}`, item.fat)}</div>
+        ${numeric('Carboidrati (g)', `item-carbs-${index}`, item.carbs)}${numeric('Grassi (g)', `item-fat-${index}`, item.fat)}</div></details>
       ${actionMenu('alimento ' + (index + 1), `<button type="button" class="danger" data-plan-operation value="remove-${index}">Elimina alimento</button>`)}
     </div>`).join('')}
     <button type="button" class="secondary" data-plan-operation value="add">Aggiungi alimento</button>
@@ -1029,16 +1071,25 @@ function mealForm(meal) {
     ${numeric('Stima del pasto (kcal)', 'kcal', meal.manual)}<button type="submit">Salva pasto</button></form>
     ${meal.manual !== null ? `<small>${fmt.format(sum)} kcal dagli alimenti · ${totalLabel(meal.manual, sum)}</small>
     ${button('Usa somma degli alimenti', 'clear-meal-total')}` : ''}
-    ${meal.items.map(item => `<div class="entry row with-menu"><span>${esc(foodLabel(item))}${item.kcal === null ? '' : ` · ${fmt.format(item.kcal)} kcal`}</span><div class="actions">
-      ${actionMenu(item.name, button('Modifica', 'edit-food', item.id), button('Elimina', 'delete-food', item.id, 'danger'))}</div></div>`).join('')}
-    <form id="food-form" class="stack"><h3>${edited ? 'Modifica alimento' : 'Aggiungi alimento'}</h3>
+    ${meal.items.map(item => `<div class="entry with-menu"><details ${item.id === foodEdit ? 'open' : ''}>
+      <summary>${esc(item.name)}</summary>
+      ${item.id === foodEdit ? foodForm(edited) : `<p>${esc(foodLabel(item))}${item.kcal === null ? '' : ` · ${fmt.format(item.kcal)} kcal`}</p>
+        ${[['protein', 'Proteine'], ['carbs', 'Carboidrati'], ['fat', 'Grassi']].filter(([key]) => item[key] != null)
+          .map(([key, label]) => `<p><small>${label} · ${fmt.format(item[key])} g</small></p>`).join('')}
+        ${button('Modifica alimento', 'edit-food', item.id)}`}</details>
+      ${actionMenu(item.name, button('Modifica', 'edit-food', item.id), button('Elimina', 'delete-food', item.id, 'danger'))}</div>`).join('')}
+    ${edited ? '' : foodForm()}
+    ${button('Salva nei preferiti / ricette', 'save-favorite')}</section>`;
+}
+
+function foodForm(edited) {
+  return `<form id="food-form" class="stack"><h3>${edited ? 'Modifica alimento' : 'Aggiungi alimento'}</h3>
       ${edited ? '<small>Quando cambi la quantità, i nutrienti già inseriti vengono ricalcolati.</small>' : ''}
       <div class="fields">${required(field('Alimento', 'name', edited?.name, 'placeholder="Es. Yogurt"'))}
       ${portionFields(edited)}
       ${numeric('Energia (kcal)', 'kcal', edited?.kcal)}${numeric('Proteine (g)', 'protein', edited?.protein)}
       ${numeric('Carboidrati (g)', 'carbs', edited?.carbs)}${numeric('Grassi (g)', 'fat', edited?.fat)}</div>
-      <div class="actions"><button type="submit">Salva alimento</button>${edited ? button('Annulla', 'cancel-food') : ''}</div></form>
-    ${button('Salva nei preferiti / ricette', 'save-favorite')}</section>`;
+      <div class="actions"><button type="submit">Salva alimento</button>${edited ? button('Annulla', 'cancel-food') : ''}</div></form>`;
 }
 
 function bucket(date, period) {
@@ -1099,7 +1150,9 @@ function charts() {
     if (betterRecord(record, bestByDay.get(record.date))) bestByDay.set(record.date, record);
   }
   const record = records.reduce((best, item) => betterRecord(item, best) ? item : best, null);
-  const cardio = selected.filter(row => row.gps?.meters > 0);
+  const cardio = selected.filter(row => row.gps?.meters > 0 && row.gps.seconds > 0)
+    .map(row => ({ date: row.date, name: row.name, partial: row.gps.partial, value: row.gps.seconds / (row.gps.meters / 1000) / 60 }));
+  const gpsSeries = [{ name: 'Passo e velocità media', points: cardio }];
   return `${intro('Progressi')}<div class="stack"><section class="card">${periodControls('training')}</section>
     <section class="card"><h2>Andamento degli allenamenti</h2>
     <div class="fields"><label>Tipologia <select data-progress="type">${options({ '': 'Tutte', ...choices(types) }, progress.type)}</select></label>
@@ -1107,7 +1160,8 @@ function charts() {
     <label>Misura <select data-progress="metric">${options(Object.fromEntries(Object.entries(progressMetrics).map(([key, [label]]) => [key, label])), progress.metric)}</select></label></div>
     ${totals.length ? `<ul class="chart-values" aria-label="Totali degli allenamenti filtrati">${totals.join('')}</ul>` : ''}
     ${chart('training', [{ name: progressMetrics[progress.metric][0], points: series }], unit, range, { bySession, integerTicks: true })}</section>
-    <section class="card"><h2>Passo medio GPS</h2>${chart('cardio-pace', [{ name: 'Passo medio', points: cardio.map(row => ({ date: row.date, value: row.gps.seconds / (row.gps.meters / 1000) / 60, name: row.name, partial: row.gps.partial, note: clock(Math.round(row.gps.seconds / (row.gps.meters / 1000))) + ' min/km' })) }], 'min/km', range, { bySession: true })}</section>
+    <section class="card"><h2>Passo e velocità GPS</h2>
+      ${chart('cardio-pace', gpsSeries, 'min/km', range, { bySession: true, secondaryUnit: 'km/h', paceSpeedScale: true })}</section>
     <section class="card"><h2>Progressi per esercizio</h2>
     <label>Esercizio <select data-progress="exercise">${options({ '': 'Scegli esercizio', ...Object.fromEntries(exercises) }, progress.exercise)}</select></label>
     ${record ? `<p><strong>Record personale nello storico</strong> · ${esc(record.note)} · ${dateLabel(record.date)}</p>
@@ -1763,7 +1817,15 @@ function submitPlanMeal(fields, operation) {
     planEditor.meal = edited;
   } else {
     if (!edited.name || edited.items.some(item => !item.name)) return notify('Compila il nome del pasto e degli alimenti.');
-    if (edited.items.some(incompletePortion)) return notify('Compila quantità e unità insieme per ogni alimento.');
+    const incomplete = edited.items.findIndex(incompletePortion);
+    if (incomplete >= 0) {
+      const field = $(`#plan-meal-form [name="${edited.items[incomplete].quantity == null ? 'quantity' : 'unit'}-${incomplete}"]`);
+      if (field) {
+        field.closest('details').open = true;
+        field.focus();
+      }
+      return notify('Compila quantità e unità insieme per ogni alimento.');
+    }
     if (mode === 'daily') {
       const diary = ensureNutrition();
       const logged = diary.meals.find(item => item.planSlot === slot.id);
@@ -2347,6 +2409,12 @@ view.addEventListener('input', ({ target }) => {
 });
 
 view.addEventListener('change', ({ target }) => {
+  if (target.matches('[data-split-mode], [data-split-measure]')) {
+    const panel = target.closest('[data-split-chart]');
+    panel.querySelector('[data-split-output]').innerHTML = splitChart(JSON.parse(panel.dataset.splitChart),
+      panel.querySelector('[data-split-mode]').value, panel.querySelector('[data-split-measure]').value);
+    return;
+  }
   if (target.id === 'cardio-activity') { cardioActivity = target.value; return; }
   if (target.name?.startsWith('unit')) adjustFoodPortion(target);
   if (target.id === 'shopping-date' && target.value) {
@@ -2791,6 +2859,8 @@ view.addEventListener('toggle', event => {
   if (event.target.matches('.action-menu[open]')) positionMenu(event.target);
 }, true);
 view.addEventListener('invalid', event => {
+  const food = event.target.closest('#plan-meal-form .entry > details, #meal-editor .entry > details');
+  if (food) food.open = true;
   const content = event.target.closest('.exercise-content[hidden]');
   if (!content) return;
   const section = content.closest('[data-exercise]');

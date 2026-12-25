@@ -160,6 +160,15 @@ textarea { resize: vertical; }
 .cardio-stats > div { background: #e8f3ed; border-radius: .65rem; padding: .65rem; min-width: 0; }
 .cardio-stats strong { display: block; color: #183c36; overflow-wrap: anywhere; }
 .cardio-history { flex-basis: 100%; width: 100%; }
+.cardio-best { display: grid; gap: .15rem; justify-items: start; margin-block: .75rem; padding: .65rem .85rem; border-inline-start: .25rem solid #a34a24; border-radius: .65rem; background: #fae4df; color: var(--ink); }
+.cardio-best strong { font-variant-numeric: tabular-nums; }
+.split-chart-bars { margin-block: .75rem; border: 1px solid var(--line); border-radius: .9rem; background: #f3f8f2; }
+.split-bar { fill: #51846f; }
+.split-bar-fastest { fill: #a34a24; }
+.split-bar-partial { fill: #76512d; }
+.chart-point:is(:hover, :focus-visible, [aria-expanded=true]) .split-bar { stroke: var(--ink); stroke-width: 2; }
+#plan-meal-form .entry > details > summary, #meal-editor .entry > details > summary { padding-block: .4rem; font-weight: 650; }
+#plan-meal-form .entry > details[open] > summary, #meal-editor .entry > details[open] > summary { margin-bottom: .5rem; }
 .superset-card > h2 { margin: 0; }
 .superset-exercise { padding-block-start: .55rem; }
 .superset-exercise + .superset-exercise { border-top: 1px solid var(--line); }

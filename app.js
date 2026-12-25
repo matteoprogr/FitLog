@@ -258,11 +258,14 @@ function cardioSplits(gps, activity) {
     <ul class="chart-values">${splits.map(({ label, seconds }) => `<li>${esc(label)} <strong>${clock(Math.round(seconds))}</strong></li>`).join('')}</ul></details>`;
 }
 
-function cardioCard(gps = cardioState()) {
-  if (!android) return `<section class="card"><h2>Cardio GPS</h2><p>Traccia corsa, camminata e bicicletta anche a schermo spento con l’app Android.</p>${apkLink}</section>`;
-  const status = gps.status;
-  if (!status || status === 'idle') return `<section class="card" id="cardio-card" data-status="idle"><h2>Cardio GPS</h2><label>Attività <select id="cardio-activity">${options(choices(['Corsa', 'Camminata', 'Bicicletta']), cardioActivity)}</select></label>${button('Avvia GPS', 'gps-start', '', '')}</section>`;
-  return `<section class="card" id="cardio-card" data-status="${esc(status)}"><h2>Cardio GPS · ${esc(gps.activity)}</h2><p id="cardio-signal" role="status">${esc(gps.signal)}</p><div id="cardio-live">${cardioStats(gps)}</div>${status === 'finished' ? cardioSplits(gps, gps.activity) : ''}<div class="actions">${status === 'running' ? button('Pausa', 'gps-pause') : status === 'paused' ? button('Riprendi', 'gps-resume', '', '') : ''}${status === 'finished' ? button('Salva allenamento', 'gps-save', '', '') + button('Scarta', 'gps-clear', '', 'danger') : button('Termina', 'gps-finish', '', '')}</div></section>`;
+function cardioCard(gps = cardioState(), open = $('#cardio-card')?.open) {
+  const status = gps.status || 'idle';
+  const statusLabel = { running: 'In registrazione', paused: 'In pausa', finished: 'Da salvare' }[status];
+  const content = !android ? `<p>Traccia corsa, camminata e bicicletta anche a schermo spento con l’app Android.</p>${apkLink}` :
+    status === 'idle' ? `<div class="cardio-start"><label>Attività <select id="cardio-activity">${options(choices(['Corsa', 'Camminata', 'Bicicletta']), cardioActivity)}</select></label>${button('Avvia GPS', 'gps-start', '', '')}</div>` :
+    `<p id="cardio-signal" role="status">${esc(gps.signal)}</p><div id="cardio-live">${cardioStats(gps)}</div>${status === 'finished' ? cardioSplits(gps, gps.activity) : ''}<div class="actions">${status === 'running' ? button('Pausa', 'gps-pause') : status === 'paused' ? button('Riprendi', 'gps-resume', '', '') : ''}${status === 'finished' ? button('Salva allenamento', 'gps-save', '', '') + button('Scarta', 'gps-clear', '', 'danger') : button('Termina', 'gps-finish', '', '')}</div>`;
+  return `<details class="card" id="cardio-card" data-status="${esc(status)}" ${(open ?? status !== 'idle') ? 'open' : ''}>
+    <summary class="card-disclosure-title">Cardio GPS${statusLabel ? ` <small>· ${esc(gps.activity)} · ${statusLabel}</small>` : ''}</summary>${content}</details>`;
 }
 
 function updateCardio() {
@@ -271,8 +274,7 @@ function updateCardio() {
   const card = $('#cardio-card');
   const status = gps.status || 'idle';
   if (card.dataset.status !== status) {
-    card.outerHTML = cardioCard(gps);
-    $('#cardio-card').dataset.status = status;
+    card.outerHTML = cardioCard(gps, status !== 'idle' && (card.dataset.status === 'idle' || card.open));
   } else if ($('#cardio-live')) {
     $('#cardio-live').innerHTML = cardioStats(gps);
     $('#cardio-signal').textContent = gps.signal;
@@ -445,8 +447,8 @@ function workouts() {
     ${state.draft ? button('Riprendi', 'resume', '', '') : button('Avvia ora', 'start', '', '') + button('Registra a posteriori', 'past')}</div></div>
     ${state.draft ? `<p>${esc(state.draft.name || 'Allenamento in corso')} · ${clock(elapsed(state.draft))}</p>` : ''}</section>
     ${workoutProgram()}
-    <section class="card"><div class="row"><h2>Schede</h2><div class="actions">
-    ${button('Importa scheda o programma', 'open-file-import', 'workout-routine')}${button('Nuova scheda', 'new-routine', '', '')}</div></div>
+    <section class="card"><div class="card-menu-heading"><h2>Schede</h2>
+    ${actionMenu('Schede', button('Nuova scheda', 'new-routine'), button('Importa scheda o programma', 'open-file-import', 'workout-routine'))}</div>
     ${state.routines.length ? state.routines.map(item => workoutRow(item, 'routine')).join('') : empty('Crea una scheda da riutilizzare negli allenamenti.')}</section>
     ${importPanel('workout-routine')}
     <section class="card">${historyHeading('Storico', 'workout', state.workouts.length)}<div ${expandedHistories.has('workout') ? '' : 'hidden'}><label>Tipologia <select id="history-type">${options({ '': 'Tutte', ...choices(types) }, historyType)}</select></label>
@@ -626,8 +628,8 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
   const primary = chartAxis(series.filter(line => !line.secondary).flatMap(line => line.points), unit, integerTicks, top, paceSpeedScale);
   const secondary = paceSpeedScale ? { ...primary, ticks: primary.ticks.map(({ value }) => ({ value, label: fmt.format(60 / value) })) } :
     chartAxis(secondaryPoints, secondaryUnit, true, top);
-  const left = Math.max(106, primary?.margin ?? 0);
-  const right = secondary ? 640 - Math.max(90, secondary.margin) : 612;
+  const left = Math.max(paceSpeedScale ? 144 : 106, primary?.margin ?? 0);
+  const right = secondary ? 640 - Math.max(paceSpeedScale ? 100 : 90, secondary.margin) : 612;
   const middle = (left + right) / 2;
   const barIndex = date => {
     if (groupedBars === 'month') return Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7));
@@ -783,7 +785,7 @@ function weights() {
     <form class="card" id="weight-form"><h2>${edited ? 'Modifica pesata' : 'Aggiungi pesata'}</h2><div class="fields">
     ${required(field('Data', 'date', edited?.date ?? day(), 'type="date"'))}${required(numeric('Peso (kg)', 'kg', edited?.kg, .1, 'any'))}
     <button type="submit">Salva pesata</button>${edited ? button('Annulla', 'cancel-weight') : ''}</div></form>
-    <section class="card"><div class="weight-chart-heading" id="weight-chart-options"><h2>Andamento</h2>
+    <section class="card"><div class="card-menu-heading" id="weight-chart-options"><h2>Andamento</h2>
       ${actionMenu('Andamento', weightOption('Media mobile del peso', 'average', showWeightAverage),
         weightOption('Calorie assunte', 'calories', showWeightCalories),
         weightOption('Media mobile delle calorie', 'calorie-average', showCalorieAverage))}</div>
@@ -839,6 +841,8 @@ function copyDayForm(kind, source) {
 }
 
 function workoutProgram() {
+  const assignment = $('#program-assignment');
+  const selectedRoutine = assignment?.querySelector('select')?.value ?? '';
   const selected = weekday(programDate);
   const routines = new Map(state.routines.map(item => [item.id, item]));
   const slots = state.workoutProgram.filter(slot => slot.weekday === selected && routines.has(slot.routineId));
@@ -861,10 +865,11 @@ function workoutProgram() {
             button(past ? 'Registra sessione' : 'Avvia', 'start-program-slot', slot.id, '') : ''}
           ${actionMenu(template.name, button('Rimuovi dal programma', 'remove-program-slot', slot.id, 'danger'))}</div></article>`;
     }).join('') + copyDayForm('workouts', selected) : empty('Nessuna scheda assegnata a questo giorno.')}
+    <details id="program-assignment" ${assignment?.open ? 'open' : ''}><summary>Assegna una scheda</summary>
     ${routines.size ? `<form class="fields" id="assign-program-routine">
-      <label>Scheda <select name="routine" required><option value="">Scegli una scheda</option>${state.routines.map(item =>
-        `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</select></label><button type="submit">Assegna al giorno</button></form>` : ''}
-    ${button('Crea e assegna una scheda', 'new-program-routine')}
+      <label>Scheda <select name="routine" required>${options(Object.fromEntries([['', 'Scegli una scheda'], ...state.routines.map(item =>
+        [item.id, item.name])]), selectedRoutine)}</select></label><button type="submit">Assegna al giorno</button></form>` : ''}
+    ${button('Crea e assegna una scheda', 'new-program-routine')}</details>
   </section>`;
 }
 
@@ -1546,9 +1551,9 @@ const infoSections = [
     ['Impegni di oggi', 'Gli allenamenti previsti mostrano le schede ancora da completare per il giorno corrente. Nei pasti da confermare trovi quelli previsti e ancora in sospeso. I prossimi appuntamenti vengono mostrati in ordine di data e ora.'],
     ['Riprendere un allenamento', 'Se una sessione è ancora in corso, usa Riprendi allenamento. Ultimi allenamenti mostra fino a tre sessioni salvate in ordine di data. Lo storico completo si trova in Allenamenti.']],
   ['allenamenti', 'Allenamenti', 'Crea schede, pianifica le sessioni e registra gli esercizi.',
-    ['Cardio GPS', 'Nell’app Android scegli corsa, camminata o bicicletta e avvia il GPS consentendo la posizione precisa. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo e velocità media e tempi dei singoli chilometri nello storico. Se il segnale si interrompe, le statistiche sono segnalate come parziali.'],
+    ['Cardio GPS', 'Nell’app Android apri Cardio GPS con la freccia, scegli corsa, camminata o bicicletta e premi Avvia GPS consentendo la posizione precisa. Chiudendo la card la registrazione continua e lo stato resta accanto al titolo. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo, velocità media e tempi dei singoli chilometri nello storico.'],
     ['Avvio e salvataggio', 'Scegli Avvia ora, una scheda salvata o una sessione del programma. Per inserire un allenamento già svolto usa Registra a posteriori e imposta data e tempo. Puoi scegliere Sala pesi, Circuito, Cardio o Altro e aggiungere note.', 'Il cronometro della sessione può essere avviato e sospeso. Salva allenamento registra la sessione nello storico. Il menu ⋯ nel primo riquadro permette di tornare alle schede e riprendere la bozza più avanti oppure scartarla con conferma.'],
-    ['Schede e programma', 'Crea una scheda riutilizzabile oppure usa Importa scheda o programma per caricare un JSON. Il programma settimanale consente di assegnare una o più schede ai giorni e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente.', 'Seleziona la data del programma per vedere le schede previste, avviare o registrare una sessione passata e aprire una già completata. Le sessioni sono legate alla data scelta.'],
+    ['Schede e programma', 'Nel menu ⋯ di Schede trovi Nuova scheda e Importa scheda o programma. Nel programma settimanale seleziona il giorno e apri Assegna una scheda con la freccia. Puoi assegnare più schede allo stesso giorno e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente.', 'Seleziona la data del programma per vedere le schede previste, avviare o registrare una sessione passata e aprire una già completata. Le sessioni sono legate alla data scelta.'],
     ['Esercizi e serie', 'Tocca il nome dell’esercizio o la freccia per aprire o chiudere la card. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Dal menu ⋯ puoi mostrare o nascondere RPE. I valori già inseriti si conservano.', 'Nel menu ⋯ scegli Imposta superserie, seleziona un altro esercizio della scheda e premi Collega esercizi. Puoi cambiare o rimuovere il collegamento da entrambi gli esercizi.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
     ['Recuperi e timer', 'Imposta i secondi di recupero nell’esercizio e usa l’icona del cronometro per avviarli. Il Timer in alto offre cronometro, conto alla rovescia e intervalli lavoro/pausa, con avvio, pausa e azzeramento. Gli avvisi a schermo bloccato dipendono dal browser e dal dispositivo.'],
     ['Superserie', 'I due esercizi collegati compaiono uno sotto l’altro in un unico blocco Superserie, sia nella scheda sia durante l’allenamento. Ogni esercizio ha la propria freccia e il proprio menu ⋯. Le serie e il volume si registrano per ciascun esercizio. Rimuovendo il collegamento, gli esercizi tornano nel loro ordine originale.'],

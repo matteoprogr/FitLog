@@ -160,9 +160,17 @@ textarea { resize: vertical; }
 .cardio-stats > div { background: #e8f3ed; border-radius: .65rem; padding: .65rem; min-width: 0; }
 .cardio-stats strong { display: block; color: #183c36; overflow-wrap: anywhere; }
 .cardio-history { width: 100%; }
-.weight-chart-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
-.weight-chart-heading h2 { margin: 0; }
-.weight-chart-heading .weight-option > span { flex: 0 0 1em; }
+.card-menu-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+.card-menu-heading h2 { margin: 0; }
+.weight-option > span { flex: 0 0 1em; }
+.card-disclosure-title, #program-assignment > summary { font-weight: 650; }
+.card-disclosure-title { font-size: 1.15rem; }
+.card-disclosure-title small { font-weight: 400; }
+#program-assignment[open] > summary { margin-bottom: .65rem; }
+#program-assignment > form + button { margin-top: .65rem; }
+.cardio-start { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .55rem; }
+.cardio-start select { width: 100%; }
+.cardio-start button { min-height: 2.75rem; white-space: nowrap; padding-inline: .75rem; }
 .macro-summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; }
 .macro-summary > div { background: #f3f8f2; border-inline-start: .2rem solid var(--macro-color); border-radius: .75rem; padding: .65rem .8rem; }
 .macro-summary dt { font-weight: 650; }

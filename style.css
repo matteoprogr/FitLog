@@ -159,7 +159,19 @@ textarea { resize: vertical; }
 .cardio-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin-block: .7rem; }
 .cardio-stats > div { background: #e8f3ed; border-radius: .65rem; padding: .65rem; min-width: 0; }
 .cardio-stats strong { display: block; color: #183c36; overflow-wrap: anywhere; }
-.cardio-history { flex-basis: 100%; width: 100%; }
+.cardio-history { width: 100%; }
+.weight-chart-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+.weight-chart-heading h2 { margin: 0; }
+.weight-chart-heading .weight-option > span { flex: 0 0 1em; }
+.macro-summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; }
+.macro-summary > div { background: #f3f8f2; border-inline-start: .2rem solid var(--macro-color); border-radius: .75rem; padding: .65rem .8rem; }
+.macro-summary dt { font-weight: 650; }
+.macro-summary dd { display: grid; gap: .15rem; margin: .2rem 0 0; }
+.macro-summary small { color: var(--muted); }
+.macro-chart-frame { background: #f3f8f2; border: 1px solid var(--line); border-radius: .9rem; }
+.macro-day-hit { fill: transparent; }
+.chart-point.macro-day:is(:hover, :focus-visible, [aria-expanded=true]) .macro-day-hit { fill: #245c4e15; stroke: #245c4e; stroke-width: 1; }
+.macro-chart-frame .point-label, .macro-statistics [data-chart-data] li { white-space: pre-line; }
 .cardio-best { display: grid; gap: .15rem; justify-items: start; margin-block: .75rem; padding: .65rem .85rem; border-inline-start: .25rem solid #a34a24; border-radius: .65rem; background: #fae4df; color: var(--ink); }
 .cardio-best strong { font-variant-numeric: tabular-nums; }
 .split-chart-bars { margin-block: .75rem; border: 1px solid var(--line); border-radius: .9rem; background: #f3f8f2; }

@@ -149,6 +149,7 @@ let foodEdit = '';
 let progress = { type: '', period: 'session', metric: 'duration', exercise: '' };
 const graphFilters = {
   weight: { mode: 'month', custom: customRange() },
+  macros: { mode: 'month', custom: customRange() },
   training: { mode: 'week', custom: customRange() }
 };
 let showWeightAverage = false;
@@ -427,11 +428,11 @@ function home() {
 
 function workoutRow(item, kind) {
   const isRoutine = kind === 'routine';
-  return `<div class="entry row with-menu"><div><strong>${esc(item.name)}</strong><br><small>${isRoutine ? '' : `${dateLabel(item.date)} · ${duration(item)} · `}${esc(item.type)} · ${item.exercises.length} esercizi</small></div>
+  return `<div class="entry"><div class="row with-menu"><div><strong>${esc(item.name)}</strong><br><small>${isRoutine ? '' : `${dateLabel(item.date)} · ${duration(item)} · `}${esc(item.type)} · ${item.exercises.length} esercizi</small></div>
     <div class="actions">${isRoutine ? button('Avvia', 'start-routine', item.id, '') : ''}
     ${actionMenu(item.name, button('Modifica', `edit-${kind}`, item.id),
       ...(isRoutine ? [] : [button('Duplica', 'duplicate', item.id), button('Crea scheda', 'make-routine', item.id)]),
-      button('Elimina', `delete-${kind}`, item.id, 'danger'))}</div>${!isRoutine && item.gps ? `<details class="cardio-history"><summary>Dettagli GPS</summary>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}</details>` : ''}</div>`;
+      button('Elimina', `delete-${kind}`, item.id, 'danger'))}</div></div>${!isRoutine && item.gps ? `<details class="cardio-history"><summary>Dettagli GPS</summary>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}</details>` : ''}</div>`;
 }
 
 function workouts() {
@@ -613,7 +614,7 @@ function chartAxis(points, unit, integerTicks, top, paceScale = false) {
   } };
 }
 
-function chart(key, series, unit, range, { bySession = false, integerTicks = false, secondaryUnit, paceSpeedScale = false } = {}) {
+function chart(key, series, unit, range, { bySession = false, integerTicks = false, secondaryUnit, paceSpeedScale = false, groupedBars = false } = {}) {
   const values = series.flatMap(line => line.points).sort((a, b) => a.date.localeCompare(b.date));
   if (!values.length) return empty('Nessun dato per questa vista.');
   const firstDate = bySession ? values[0].date : range.start;
@@ -628,6 +629,13 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
   const left = Math.max(106, primary?.margin ?? 0);
   const right = secondary ? 640 - Math.max(90, secondary.margin) : 612;
   const middle = (left + right) / 2;
+  const barIndex = date => {
+    if (groupedBars === 'month') return Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7));
+    if (groupedBars === 'week') return Date.parse(bucket(date, 'week')) / (7 * 86400000);
+    return Date.parse(date) / 86400000;
+  };
+  const barSlot = groupedBars ? (right - left) / (barIndex(lastDate) - barIndex(firstDate) + 1) : 0;
+  const barWidth = groupedBars ? Math.min(20, barSlot * .78 / series.length) : 0;
   const sessionCount = bySession ? Math.max(...series.map(line => line.points.length)) : 0;
   const x = (date, index) => {
     if (bySession) return sessionCount === 1 ? middle : left + (right - left) * index / (sessionCount - 1);
@@ -641,11 +649,36 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
     (point.sessions ? ` · ${point.sessions} ${point.sessions === 1 ? 'sessione' : 'sessioni'}` : '') +
     (point.partial ? ' · Totale parziale' : '') + (point.note ? ` · ${point.note}` : '');
   const rows = series.flatMap(line => line.points.map(point => ({ date: point.date, label: pointDetail(line, point) })));
-  chartData.set(key, rows.sort((a, b) => a.date.localeCompare(b.date)).map(row => row.label));
+  const barGroups = new Map();
+  if (groupedBars) for (const [index, line] of series.entries()) {
+    for (const point of line.points) {
+      if (!barGroups.has(point.date)) barGroups.set(point.date, { end: point.end, points: [] });
+      barGroups.get(point.date).points[index] = point;
+    }
+  }
   const colors = ['#245c4e', '#90509a', '#a34a24'];
   const colorFor = (line, index) => line.color ?? (line.secondary ? colors[2] : colors[index % colors.length]);
+  const groupedLabels = [];
+  const bars = [...barGroups].sort(([a], [b]) => a.localeCompare(b)).map(([date, group]) => {
+    const title = dateRangeLabel(date, group.end ?? date);
+    const lines = series.map(({ name }, index) => {
+      const point = group.points[index];
+      return `${name} · ${point ? `${fmt.format(point.value)} ${unit}${point.partial ? ' (parziale)' : ''}` : 'Nessun dato'}`;
+    });
+    const label = [title, ...lines].join('\n');
+    groupedLabels.push(label);
+    const center = left + barSlot * (barIndex(date) - barIndex(firstDate) + .5);
+    return `<g class="chart-point macro-day" role="button" tabindex="0" aria-expanded="false" aria-label="${esc([title, ...lines].join(' · '))}" data-point="${esc(label)}">
+      <rect class="point-dot macro-day-hit" x="${center - barSlot / 2}" y="${top}" width="${barSlot}" height="${296 - top}" rx="4"/>
+      ${group.points.map((point, index) => {
+        const height = Math.max(2, primary.y(0) - primary.y(point.value));
+        const offset = barWidth * (index - (series.length - 1) / 2);
+        return `<rect class="macro-bar" x="${center + offset - barWidth * .44}" y="${primary.y(0) - height}" width="${barWidth * .88}" height="${height}" rx="${Math.min(5, barWidth * .44)}" fill="${colorFor(series[index], index)}" ${point.partial ? 'fill-opacity=".55"' : ''}/>`;
+      }).join('')}<title>${esc(label)}</title></g>`;
+  }).join('');
+  chartData.set(key, groupedBars ? groupedLabels : rows.sort((a, b) => a.date.localeCompare(b.date)).map(row => row.label));
   const grid = primary ?? secondary;
-  return `<div class="chart-frame">
+  return `<div class="chart-frame${groupedBars ? ' macro-chart-frame' : ''}">
     <svg class="chart" viewBox="0 0 640 350" role="group" aria-label="Grafico in ${esc(unit)}${secondary ? ' e ' + esc(secondaryUnit) : ''}">
     ${grid.ticks.map(({ value }) => `<line x1="${left}" x2="${right}" y1="${grid.y(value)}" y2="${grid.y(value)}" stroke="#dce5da"/>`).join('')}
     ${primary?.ticks.map(({ value, label }) =>
@@ -654,7 +687,7 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
       <text class="chart-axis chart-axis-secondary" x="${right + 10}" y="27" dominant-baseline="middle">${esc(secondaryUnit)}</text>
       ${secondary.ticks.map(({ value, label }) =>
         `<text class="chart-axis chart-axis-secondary" x="${right + 10}" y="${secondary.y(value)}" dominant-baseline="middle">${label}</text>`).join('')}` : ''}
-    ${series.map((line, index) => {
+    ${groupedBars ? bars : series.map((line, index) => {
       if (!line.points.length) return '';
       const { y } = line.secondary ? secondary : primary;
       const color = colorFor(line, index);
@@ -687,6 +720,49 @@ function caloriePoints(range) {
     });
 }
 
+function macroStatistics() {
+  const range = graphRange(graphFilters.macros);
+  const mode = graphFilters.macros.mode;
+  const grouping = mode === 'year' || range.days > 62 ? 'month' : mode === 'month' ? 'week' : 'day';
+  const entries = state.foods.filter(entry => inRange(entry.date, range)).sort((a, b) => a.date.localeCompare(b.date))
+    .map(entry => ({
+      date: entry.date,
+      items: entry.meals.flatMap(meal => meal.items),
+      incomplete: entry.meals.some(meal => !meal.items.length) ||
+        (planMode(entry.date) === 'custom' && !assignedType(entry.date)) ||
+        plannedRowsForDiary(entry.date, entry).some(row => !row.logged && !row.skipped)
+    }));
+  const nutrients = [['carbs', 'Carboidrati', '#245c4e'], ['fat', 'Grassi', '#ffd000'], ['protein', 'Proteine', '#90509a']];
+  const stats = nutrients.map(([key, name, color]) => {
+    const daily = entries.flatMap(entry => {
+      const known = entry.items.filter(item => item[key] != null);
+      return known.length ? [{ date: entry.date, value: known.reduce((sum, item) => sum + item[key], 0),
+        partial: entry.incomplete || known.length !== entry.items.length }] : [];
+    });
+    const daysLabel = count => `${count} ${count === 1 ? 'giorno' : 'giorni'}`;
+    const mean = rows => rows.reduce((sum, row) => sum + row.value, 0) / rows.length;
+    const partial = daily.filter(row => row.partial).length;
+    const groups = new Map();
+    if (grouping !== 'day') for (const point of daily) {
+      const start = bucket(point.date, grouping);
+      if (!groups.has(start)) groups.set(start, []);
+      groups.get(start).push(point);
+    }
+    const points = grouping === 'day' ? daily : [...groups].map(([date, rows]) => {
+      const end = grouping === 'week' ? nextDate(date, 6) : calendarRange('month', date).end;
+      return { date: date < range.start ? range.start : date, end: end > range.end ? range.end : end,
+        value: mean(rows), partial: rows.some(row => row.partial) };
+    });
+    const dailyAverage = daily.length ? `${fmt.format(mean(daily))} g al giorno` : 'Nessun dato';
+    const coverage = daily.length ? `${daysLabel(daily.length)} con dati${partial ? ` (${partial} ${partial === 1 ? 'parziale' : 'parziali'})` : ''}` : '0 giorni con dati';
+    return { name, color, points, dailyAverage, coverage };
+  });
+  return `<section class="card macro-statistics"><h2>Macronutrienti assunti</h2>${periodControls('macros')}
+    <dl class="macro-summary">${stats.map(({ name, color, dailyAverage, coverage }) => `<div style="--macro-color:${color}"><dt>${name}</dt><dd><strong>${dailyAverage}</strong><small>${coverage}</small></dd></div>`).join('')}</dl>
+    <p class="muted">${{ day: 'Grammi registrati per giorno.', week: 'Medie giornaliere per settimana, da lunedì a domenica.', month: 'Medie giornaliere per mese.' }[grouping]}</p>
+    ${chart('macros', stats, 'g', range, { groupedBars: grouping })}</section>`;
+}
+
 function weights() {
   const sorted = [...state.weights].sort((a, b) => a.date.localeCompare(b.date));
   const edited = sorted.find(row => row.id === weightEdit);
@@ -701,18 +777,22 @@ function weights() {
   const calorieAverage = showCalorieAverage ? averageWeight(caloriePoints({ start: nextDate(range.start, 1 - range.days), end: range.end })
     .filter(point => !point.partial), range) : [];
   if (calorieAverage.length) series.push({ name: `Media calorie a ${range.days} giorni`, points: calorieAverage, secondary: true, color: '#76512d', dashed: true });
+  const weightOption = (label, key, active) =>
+    `<button type="button" class="secondary weight-option" data-action="toggle-weight-option" data-key="${key}" aria-pressed="${active}"><span aria-hidden="true">${active ? '✓' : ''}</span>${label}</button>`;
   return `${intro('Peso corporeo')}<div class="stack">
     <form class="card" id="weight-form"><h2>${edited ? 'Modifica pesata' : 'Aggiungi pesata'}</h2><div class="fields">
     ${required(field('Data', 'date', edited?.date ?? day(), 'type="date"'))}${required(numeric('Peso (kg)', 'kg', edited?.kg, .1, 'any'))}
     <button type="submit">Salva pesata</button>${edited ? button('Annulla', 'cancel-weight') : ''}</div></form>
-    <section class="card"><h2>Andamento</h2>${periodControls('weight')}
-      <label class="inline"><input type="checkbox" id="show-average" ${showWeightAverage ? 'checked' : ''}> ${averageName}</label>
+    <section class="card"><div class="weight-chart-heading" id="weight-chart-options"><h2>Andamento</h2>
+      ${actionMenu('Andamento', weightOption('Media mobile del peso', 'average', showWeightAverage),
+        weightOption('Calorie assunte', 'calories', showWeightCalories),
+        weightOption('Media mobile delle calorie', 'calorie-average', showCalorieAverage))}</div>
+      ${periodControls('weight')}
       ${showWeightAverage && !average.length ? empty('Servono almeno due pesate nella finestra di calcolo.') : ''}
-      <label class="inline"><input type="checkbox" id="show-calories" ${showWeightCalories ? 'checked' : ''}> Mostra calorie assunte</label>
       ${showWeightCalories && !calories.length ? empty('Nessuna caloria registrata nel periodo scelto.') : ''}
-      <label class="inline"><input type="checkbox" id="show-calorie-average" ${showCalorieAverage ? 'checked' : ''}> Media mobile delle calorie</label>
       ${showCalorieAverage && !calorieAverage.length ? empty('Servono almeno due giornate con un totale calorico completo.') : ''}
       <div id="weight-chart">${chart('weight', series, 'kg', range, { secondaryUnit: 'kcal' })}</div></section>
+    ${macroStatistics()}
     <section class="card">${historyHeading('Storico pesate', 'weight', sorted.length)}<div ${expandedHistories.has('weight') ? '' : 'hidden'}>${historyList(sorted.reverse(), 'weight', row =>
       `<div class="entry row with-menu"><span><strong>${fmt.format(row.kg)} kg</strong> · ${dateLabel(row.date)}</span>
       ${actionMenu('pesata', button('Modifica', 'edit-weight', row.id), button('Elimina', 'delete-weight', row.id, 'danger'))}</div>`, 'Nessuna pesata ancora.')}</div></section></div>`;
@@ -1471,20 +1551,24 @@ const infoSections = [
     ['Schede e programma', 'Crea una scheda riutilizzabile oppure usa Importa scheda o programma per caricare un JSON. Il programma settimanale consente di assegnare una o più schede ai giorni e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente.', 'Seleziona la data del programma per vedere le schede previste, avviare o registrare una sessione passata e aprire una già completata. Le sessioni sono legate alla data scelta.'],
     ['Esercizi e serie', 'Tocca il nome dell’esercizio o la freccia per aprire o chiudere la card. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Dal menu ⋯ puoi mostrare o nascondere RPE. I valori già inseriti si conservano.', 'Nel menu ⋯ scegli Imposta superserie, seleziona un altro esercizio della scheda e premi Collega esercizi. Puoi cambiare o rimuovere il collegamento da entrambi gli esercizi.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
     ['Recuperi e timer', 'Imposta i secondi di recupero nell’esercizio e usa l’icona del cronometro per avviarli. Il Timer in alto offre cronometro, conto alla rovescia e intervalli lavoro/pausa, con avvio, pausa e azzeramento. Gli avvisi a schermo bloccato dipendono dal browser e dal dispositivo.'],
-    ['Storico', 'Espandi lo storico per filtrare per tipologia di allenamento e scorrere dieci voci per pagina con le frecce. Comprimi richiude la card. Il menu ⋯ permette di modificare, duplicare, creare una scheda da una sessione salvata o eliminarla.']],
+    ['Superserie', 'I due esercizi collegati compaiono uno sotto l’altro in un unico blocco Superserie, sia nella scheda sia durante l’allenamento. Ogni esercizio ha la propria freccia e il proprio menu ⋯. Le serie e il volume si registrano per ciascun esercizio. Rimuovendo il collegamento, gli esercizi tornano nel loro ordine originale.'],
+    ['Storico', 'Tocca la freccia a sinistra di Storico per aprirlo, filtrare per tipologia e sfogliare dieci voci per pagina. Il menu ⋯ permette di modificare, duplicare, creare una scheda da una sessione salvata o eliminarla.'],
+    ['Intertempi GPS', 'Nello storico apri Dettagli GPS per vedere il riepilogo, compresi passo e velocità del chilometro più rapido. In Tempi per chilometro scegli Barre o Linea e Passo o Velocità. Tocca una barra o un punto per leggere distanza, durata, passo e velocità dell’intertempo. L’ultimo tratto parziale è indicato separatamente.']],
   ['peso', 'Peso', 'Registra il peso e confronta l’andamento con le calorie assunte.',
-    ['Pesate', 'Inserisci data e peso in kg e salva. Espandi lo storico per correggere o eliminare una pesata e Comprimi per richiuderlo. Se inserisci una seconda pesata per la stessa data, FitLog chiede se vuoi sostituire quella esistente. Lo storico mostra dieci voci per pagina.'],
+    ['Pesate', 'Inserisci data e peso in kg e salva. Tocca la freccia a sinistra di Storico pesate per aprire o chiudere l’elenco. Puoi correggere o eliminare una pesata dal suo menu ⋯. Se inserisci una seconda pesata per la stessa data, FitLog chiede se vuoi sostituire quella esistente. Lo storico mostra dieci voci per pagina.'],
     ['Grafico del peso', 'Il periodo iniziale è il mese corrente. Puoi scegliere settimana, mese, anno o un intervallo personalizzato. La linea delle pesate è sempre presente quando ci sono misure per il periodo. Tocca un punto per leggerne data e valore, oppure consulta Dati del grafico con la paginazione.'],
     ['Media mobile', 'La media mobile attenua le oscillazioni quotidiane per evidenziare la tendenza. La finestra è di 7 giorni per la settimana, 30 per il mese, 365 per l’anno oppure pari alla durata del periodo personalizzato. Per ogni pesata FitLog calcola la media delle misure disponibili nella finestra, comprese quelle precedenti all’inizio della vista quando pertinenti.', 'Per esempio, con pesate di 74,0 kg, 74,6 kg e 74,3 kg, la media è 74,3 kg. I giorni senza pesata restano fuori dal calcolo. Servono almeno due pesate nella finestra.'],
-    ['Calorie e media calorica', 'Attiva Mostra calorie assunte per vedere i totali giornalieri sull’asse destro in kcal e il peso sull’asse sinistro in kg. FitLog usa il totale dichiarato o la somma dei pasti registrati e segnala i totali parziali quando mancano pasti previsti o valori calorici. I punti disponibili vengono collegati anche se mancano dei giorni.', 'Puoi attivare separatamente la media mobile del peso e la media mobile delle calorie. La seconda usa i totali calorici giornalieri completi disponibili nella finestra. Servono almeno due giornate complete.']],
+    ['Calorie e media calorica', 'Nel menu ⋯ di Andamento attiva Calorie assunte per vedere i totali giornalieri sull’asse destro in kcal e il peso sull’asse sinistro in kg. FitLog usa il totale dichiarato o la somma dei pasti registrati e segnala i totali parziali quando mancano pasti previsti o valori calorici.', 'Dallo stesso menu puoi attivare separatamente la media mobile del peso e quella delle calorie. Per le calorie servono almeno due giornate con un totale completo nella finestra di calcolo.'],
+    ['Macronutrienti assunti', 'In Peso scegli il periodo della card Macronutrienti assunti per vedere carboidrati, grassi e proteine in grammi. I riepiloghi mostrano la media giornaliera e quanti giorni contribuiscono per ciascun nutriente. Le barre più chiare indicano dati parziali.', 'Nella vista Settimana le barre sono giornaliere. In Mese le medie giornaliere sono raggruppate per settimana, da lunedì a domenica, considerando i soli giorni del mese selezionato. In Anno sono raggruppate per mese. Tocca un gruppo per leggere insieme tutti e tre i valori.']],
   ['alimentazione', 'Alimentazione', 'Organizza la dieta, registra i pasti e prepara la lista della spesa.',
     ['Diario giornaliero', 'Seleziona una data e registra il totale calorico oppure i pasti e i singoli alimenti. I valori di proteine, carboidrati e grassi sono espressi in grammi e vengono sommati dagli alimenti inseriti.', 'Il totale dichiarato della giornata ha precedenza sulla somma dei pasti. Per esempio, 2.100 kcal dichiarate e un pranzo confermato da 650 kcal danno un totale giornaliero di 2.100 kcal, con 650 attribuite ai pasti. Usa Usa somma dei pasti per calcolare il totale dai pasti. Per un pasto vale la stessa regola tra stima dichiarata e somma degli alimenti.'],
     ['Conferma e modifica dei pasti', 'I pasti previsti mostrano lo stato Da confermare, Registrato o Saltato. Usa Conferma pasto per registrare una voce oppure Conferma tutta la giornata per aggiungere i pasti in sospeso. Il menu ⋯ permette di saltare o ripristinare un pasto, eliminarlo dalla giornata o dal piano, e modificarlo solo per quella data oppure da quella data in poi. I pasti già registrati si possono correggere o eliminare anche dallo storico della giornata.'],
     ['Piano settimanale', 'La modalità iniziale associa la dieta ai giorni da lunedì a domenica. Scegli la data di riferimento e aggiungi i pasti, modifica l’ordine o copia tutti i pasti di un giorno verso più giorni. Importa piano accetta un JSON e mostra un’anteprima. Puoi aggiungere i pasti al piano esistente o sostituirlo dalla data scelta. Svuota piano rimuove i pasti previsti da quella data; quelli registrati restano nel diario.'],
     ['Piano personalizzato', 'Nella scheda Piano settimanale o Piano personalizzato, scegli la modalità Personalizzata e premi Applica modalità dalla data desiderata. Crea tipologie di giornata, come Allenamento, Cardio e Riposo, e aggiungi i pasti a ciascuna. In Assegna le giornate indica quale tipologia seguire per ogni data e salva. Puoi anche assegnare il tipo di giornata direttamente dal diario.', 'Il formato JSON meal-plan-custom permette di importare tipologie e, facoltativamente, assegnazioni a date esplicite. Puoi aggiungere o sostituire il piano. I giorni ancora da assegnare vengono segnalati nella lista della spesa.'],
-    ['Alimenti, porzioni e preferiti', 'Usa quantità e unità separate, scegliendo g, kg, ml, l o pz. Quando cambi la quantità in un’unità compatibile, FitLog ricalcola i nutrienti già disponibili in proporzione. Per esempio, 100 g di pasta con 70 g di carboidrati diventano 84 g di carboidrati a 120 g di pasta.', 'Puoi salvare un pasto nei preferiti o nelle ricette, riusarlo scegliendo il numero di porzioni oppure copiare un pasto passato. Le quantità strutturate e i valori nutrizionali vengono scalati quando cambi il numero di porzioni.'],
+    ['Alimenti, porzioni e preferiti', 'In Modifica pasto tocca il nome o la freccia di un alimento per aprirne i dettagli. Usa quantità e unità separate, scegliendo g, kg, ml, l o pz. Quando cambi la quantità in un’unità compatibile, FitLog ricalcola i nutrienti già disponibili in proporzione. Per esempio, 100 g di pasta con 70 g di carboidrati diventano 84 g di carboidrati a 120 g di pasta.', 'Puoi salvare un pasto nei preferiti o nelle ricette, riusarlo scegliendo il numero di porzioni oppure copiare un pasto passato. Le quantità strutturate e i valori nutrizionali vengono scalati quando cambi il numero di porzioni.'],
     ['Lista della spesa', 'Seleziona una qualsiasi data della settimana. FitLog usa il piano valido per ciascun giorno, comprese le modifiche occasionali, ed esclude i pasti saltati o rimossi. Le quantità compatibili dello stesso alimento si sommano. Per esempio, 40 g e 60 g di avena diventano 100 g. I prodotti sono raggruppati automaticamente per categoria e le spunte sono salvate per settimana.', 'In Quantità da verificare trovi gli alimenti con porzioni incerte e le descrizioni dei pasti privi di dettagli. Nel menu ⋯ usa Specifica nome e quantità per risolvere tutte le occorrenze della stessa voce da questa settimana in poi. Se inserisci 200 g per due occorrenze di verdure a piacere, la lista avrà 400 g. Puoi correggere la risoluzione, riportarla da verificare o eliminare una singola occorrenza per la settimana.', 'Usa Aggiungi voce per prodotti extra. I nuovi campi partono da 1 pz. Scegli Una tantum o Ricorrente ogni settimana. Le voci ricorrenti compaiono anche nelle settimane successive, con spunte indipendenti. Dal menu puoi correggerle o interromperle dalla settimana selezionata.']],
   ['progressi', 'Progressi', 'Esplora durata, volume e record degli allenamenti.',
+    ['Passo e velocità GPS', 'Ogni sessione appare come un singolo punto. Leggi il passo medio in min/km sull’asse sinistro e la velocità media in km/h sull’asse destro. Toccando il punto vedi entrambi i valori e l’eventuale indicazione di rilevazione parziale.'],
     ['Filtri e lettura dei grafici', 'Scegli il periodo corrente della settimana, del mese, dell’anno o un intervallo personalizzato. Filtra per tipologia di allenamento. Il raggruppamento iniziale è per sessione; puoi scegliere anche settimana e mese. I valori sulle tacche verticali sono interi, mentre l’etichetta del punto e Dati del grafico mantengono i decimali quando presenti.'],
     ['Misure dell’allenamento', 'Durata indica il tempo delle sessioni. Volume con carico somma kg × ripetizioni delle serie registrate. Per esempio, 50 kg × 8 ripetizioni contribuiscono 400 kg × rip. Ripetizioni a corpo libero conta quelle degli esercizi a ripetizioni o senza carico; tempo degli esercizi somma la durata delle serie a tempo e distanza. Distanza somma i km, mentre Giri di circuito somma i giri inseriti.', 'Per un circuito configurato come Un giro da ripetere, le misure del giro vengono moltiplicate per il numero di giri. Per esempio, 3 giri con 10 piegamenti e 15 squat producono 75 ripetizioni.'],
     ['Record personale', 'Seleziona un esercizio. Il record considera tutto lo storico della misura selezionata e il filtro per tipologia. Per gli esercizi con carico vince il peso maggiore; a parità di kg vince il numero maggiore di ripetizioni. Per esempio, 8 kg × 8 ripetizioni supera 8 kg × 6. Per il corpo libero, gli esercizi a tempo e quelli a distanza conta rispettivamente il massimo di ripetizioni, durata o km.', 'Il grafico della migliore serie giornaliera usa lo stesso criterio e mostra le giornate del periodo selezionato.']],
@@ -1900,6 +1984,13 @@ view.addEventListener('click', async event => {
   const trigger = event.target.closest('button[data-action]');
   if (!trigger) return;
   const { action, key } = trigger.dataset;
+  if (action === 'toggle-weight-option') {
+    if (key === 'average') showWeightAverage = !showWeightAverage;
+    if (key === 'calories') showWeightCalories = !showWeightCalories;
+    if (key === 'calorie-average') showCalorieAverage = !showCalorieAverage;
+    render();
+    return $('#weight-chart-options summary')?.focus({ preventScroll: true });
+  }
   if (action === 'toggle-history') {
     if (expandedHistories.has(key)) expandedHistories.delete(key);
     else expandedHistories.add(key);
@@ -2490,21 +2581,6 @@ view.addEventListener('change', ({ target }) => {
     progress[target.dataset.progress] = target.value;
     if (target.dataset.progress === 'type') progress.exercise = '';
     render();
-  }
-  if (target.id === 'show-average') {
-    showWeightAverage = target.checked;
-    render();
-    $('#show-average').focus();
-  }
-  if (target.id === 'show-calories') {
-    showWeightCalories = target.checked;
-    render();
-    $('#show-calories').focus();
-  }
-  if (target.id === 'show-calorie-average') {
-    showCalorieAverage = target.checked;
-    render();
-    $('#show-calorie-average').focus();
   }
   if (target.dataset.graphPeriod) {
     const key = target.dataset.graphPeriod;

@@ -123,6 +123,7 @@ let writes = Promise.resolve();
 let writable = true;
 let routine;
 let workoutEditor = '';
+let sessionPreview = null;
 let programDate = day();
 let assignNewRoutine = false;
 let weightEdit = '';
@@ -430,16 +431,20 @@ function home() {
 
 function workoutRow(item, kind) {
   const isRoutine = kind === 'routine';
-  return `<div class="entry"><div class="row with-menu"><div><strong>${esc(item.name)}</strong><br><small>${isRoutine ? '' : `${dateLabel(item.date)} · ${duration(item)} · `}${esc(item.type)} · ${item.exercises.length} esercizi</small></div>
-    <div class="actions">${isRoutine ? button('Avvia', 'start-routine', item.id, '') : ''}
-    ${actionMenu(item.name, button('Modifica', `edit-${kind}`, item.id),
+  return `<div class="entry"><div class="card-menu-heading"><div><strong>${esc(item.name)}</strong><br><small>${isRoutine ? '' : `${dateLabel(item.date)} · ${duration(item)} · `}${esc(item.type)} · ${item.exercises.length} esercizi</small></div>
+    ${isRoutine ? `<div class="heading-primary-action">${button('Avvia', 'start-routine', item.id, '')}</div>` : ''}
+    ${actionMenu(item.name, button('Dettagli', `edit-${kind}`, item.id),
       ...(isRoutine ? [] : [button('Duplica', 'duplicate', item.id), button('Crea scheda', 'make-routine', item.id)]),
-      button('Elimina', `delete-${kind}`, item.id, 'danger'))}</div></div>${!isRoutine && item.gps ? `<details class="cardio-history"><summary>Dettagli GPS</summary>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}</details>` : ''}</div>`;
+      button('Elimina', `delete-${kind}`, item.id, 'danger'))}</div>
+      ${!isRoutine && item.gps ? `<details class="cardio-history"><summary>Dettagli GPS</summary>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}</details>` : ''}</div>`;
 }
 
 function workouts() {
+  if (workoutEditor === 'preview' && sessionPreview) return workoutOverview(sessionPreview.item, sessionPreview.kind);
+  if (workoutEditor === 'preview-edit' && sessionPreview?.edit) {
+    return workoutForm(sessionPreview.edit, sessionPreview.kind === 'routine', sessionPreview.kind);
+  }
   if (workoutEditor === 'routine' && routine) return workoutForm(routine, true);
-  if (workoutEditor === 'draft' && state.draft) return workoutForm(state.draft, false);
   const recent = [...state.workouts].sort(byNewest).filter(item => !historyType || item.type === historyType);
   return `${intro('Allenamenti')}<div class="stack">
     ${cardioCard()}
@@ -506,11 +511,62 @@ function workoutExerciseBlocks(workout, renderExercise) {
   }).join('');
 }
 
-function workoutForm(item, isRoutine) {
+function workoutOverview(item, kind) {
+  const saved = kind === 'saved';
+  const isRoutine = kind === 'routine';
+  const active = kind === 'active';
+  const past = kind === 'past';
+  const openExercises = new Set([...view.querySelectorAll('.session-exercise[open]')].map(row => row.dataset.exercise));
+  const details = [
+    ...(isRoutine ? [] : [['Data', dateLabel(item.date)]]), ['Tipologia', item.type], ['Esercizi', item.exercises.length],
+    ...(saved ? [['Durata', duration(item)]] : []),
+    ...(item.type === 'Circuito' ? [['Giri', item.rounds], ['Serie registrate', item.circuitEntry === 'per-round' ? 'Un giro da ripetere' : 'Tutto il circuito']] : [])
+  ];
+  return `${intro(isRoutine ? 'Scheda di allenamento' : saved ? 'Dettagli sessione' : active ? 'Allenamento in corso' : 'Anteprima allenamento')}<div class="stack">
+    <section class="card"><div class="card-menu-heading"><h2>${esc(item.name || 'Nuovo allenamento')}</h2>
+      ${actionMenu('sessione',
+        ...(active ? [button('Salva allenamento', 'save-active-preview')] : []),
+        button('Modifica', 'edit-session-preview'),
+        button('Indietro', 'leave-workout'),
+        ...(active ? [button('Scarta bozza', 'discard', '', 'danger')] : []))}</div>
+      <dl class="session-summary">${details.map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+      ${item.note ? `<p class="meal-note">${esc(item.note)}</p>` : ''}
+      ${active ? `<div class="actions"><strong id="workout-clock">${clock(elapsed(item))}</strong>
+        ${button(item.started === null ? 'Riprendi cronometro' : 'Pausa cronometro', 'preview-clock')}</div>` : ''}
+      ${past || active || saved ? '' : button('Inizia allenamento', 'begin-preview-workout', '', '')}
+    </section>
+    ${item.gps ? `<section class="card"><h2>Dettagli GPS</h2>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}</section>` : ''}
+    ${workoutExerciseBlocks(item, (exercise, paired) => {
+      const sets = saved ? completed(exercise) : exercise.sets;
+      const columns = exercise.metric === 'load' ? [['load', 'kg'], ['reps', 'Ripetizioni']] :
+        exercise.metric === 'reps' ? [['reps', 'Ripetizioni']] :
+          exercise.metric === 'distance' ? [['distance', 'km'], ['seconds', 'Tempo']] : [['seconds', 'Tempo']];
+      return `<details class="${paired ? 'superset-exercise' : 'card'} session-exercise" data-exercise="${esc(exercise.id)}" ${openExercises.has(exercise.id) ? 'open' : ''}><summary>${esc(exerciseName(exercise))}</summary>
+        <p><small>${metrics[exercise.metric]}${exercise.rest > 0 ? ` · Recupero ${fmt.format(exercise.rest)} s` : ''}</small></p>
+        ${active && exercise.rest > 0 ? button('Avvia recupero', 'exercise-rest') : ''}
+        ${sets.length ? `<table><thead><tr><th scope="col">Serie</th>${columns.map(([, label]) => `<th scope="col">${label}</th>`).join('')}</tr></thead>
+          <tbody>${sets.map((set, index) => `<tr><th scope="row">${index + 1}
+          ${set.kind && set.kind !== 'Normale' ? `<small>${esc(set.kind)}</small>` : ''}${set.rpe !== '' ? `<small>RPE ${esc(set.rpe)}</small>` : ''}</th>
+          ${columns.map(([key]) => `<td>${set[key] === '' ? '—' : key === 'seconds' ? clock(set[key]) : fmt.format(set[key])}</td>`).join('')}</tr>`).join('')}</tbody></table>` :
+          empty(saved ? 'Nessuna serie registrata.' : 'Nessuna serie prevista.')}</details>`;
+    }) || empty('Nessun esercizio.')}
+  </div>`;
+}
+
+function renderWorkoutPage() {
+  render();
+  window.scrollTo(0, 0);
+  const heading = view.querySelector('h1');
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+}
+
+function workoutForm(item, isRoutine, previewMode = '') {
   const setField = (label, key, set, step, max) => numeric(label, key, set[key], 0, step, max);
-  return `${intro(isRoutine ? 'Scheda di allenamento' : state.workouts.some(row => row.id === item.id) ? 'Dettagli sessione' : 'Sessione di allenamento')}
+  return `${intro(isRoutine ? 'Scheda di allenamento' : previewMode ? 'Modifica sessione' :
+    state.workouts.some(row => row.id === item.id) ? 'Dettagli sessione' : 'Sessione di allenamento')}
     <form id="workout-form" class="stack">
-      <section class="card${isRoutine ? '' : ' with-menu workout-details'}"><div class="fields">
+      <section class="card"><div class="fields">
         ${required(field('Nome', 'name', item.name, 'maxlength="100" placeholder="Es. Full body"'))}
         <label>Tipologia <select name="type">${options(choices(types), item.type)}</select></label>
         ${isRoutine ? '' : required(field('Data', 'date', item.date, 'type="date"'))}
@@ -520,12 +576,8 @@ function workoutForm(item, isRoutine) {
           total: 'Tutto il circuito', 'per-round': 'Un giro da ripetere'
         }, item.circuitEntry ?? 'total')}</select></label>
         ${item.circuitEntry === 'per-round' ? '<small>Le misure delle serie saranno moltiplicate per il numero di giri.</small>' : ''}</div>` : ''}
-      ${isRoutine ? '' : `<div class="fields">${numeric('Tempo accumulato (min, modificabile)', 'minutes', Math.round(item.elapsed / .6) / 100, 0, 'any')}</div>`}
-      ${isRoutine ? '' : `<div class="actions"><strong id="workout-clock">${clock(elapsed(item))}</strong>
-        ${button(item.started === null ? 'Avvia cronometro' : 'Pausa cronometro', 'workout-clock')}</div>`}
+      ${isRoutine || previewMode === 'planned' ? '' : `<div class="fields">${numeric('Tempo accumulato (min, modificabile)', 'minutes', Math.round(item.elapsed / .6) / 100, 0, 'any')}</div>`}
       <label>Note <textarea name="note" rows="2">${esc(item.note)}</textarea></label>
-      ${isRoutine ? '' : actionMenu('allenamento', button('Torna alle schede', 'leave-workout'),
-        button('Scarta bozza', 'discard', '', 'danger'))}
       </section>
       ${workoutExerciseBlocks(item, (exercise, paired) => {
         const previous = isRoutine ? null : lastExercise(exercise.name, item.id);
@@ -536,8 +588,14 @@ function workoutForm(item, isRoutine) {
         const linked = Boolean(partner || group);
         const showSuperset = !paired && linked && (visibleSupersets.get(exercise) ?? true);
         const showRpe = visibleRpe.get(exercise) ?? exercise.sets.some(set => set.rpe !== '');
-        return `<section class="${paired ? 'superset-exercise' : 'card'} with-menu" data-exercise="${esc(exercise.id)}">
-          <button type="button" class="disclosure-toggle exercise-heading" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expanded}">${name}${showSuperset ? `<small>Superserie ${partner ? 'con ' + esc(exerciseName(partner)) : esc(group)}</small>` : ''}</button>
+        return `<section class="${paired ? 'superset-exercise' : 'card'}" data-exercise="${esc(exercise.id)}">
+          <div class="card-menu-heading"><button type="button" class="disclosure-toggle exercise-heading" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expanded}">${name}${showSuperset ? `<small>Superserie ${partner ? 'con ' + esc(exerciseName(partner)) : esc(group)}</small>` : ''}</button>
+          ${actionMenu(exercise.name || 'esercizio',
+              button(linked ? 'Cambia superserie' : 'Imposta superserie', 'open-superset'),
+              ...(linked && !paired ? [button(showSuperset ? 'Nascondi superserie' : 'Mostra superserie', showSuperset ? 'hide-superset' : 'show-superset')] : []),
+              ...(linked ? [button('Rimuovi superserie', 'remove-superset')] : []),
+              showRpe ? button('Nascondi RPE', 'hide-rpe') : button('Mostra RPE', 'show-rpe'),
+              button('Rimuovi esercizio', 'remove-exercise', '', 'danger'))}</div>
           <div class="exercise-content" ${expanded ? '' : 'hidden'}>
           <div class="fields">${required(field('Esercizio', 'exercise-name', exercise.name, 'maxlength="100" placeholder="Es. Squat"'))}
             <label>Misura <select name="metric">${options(metrics, exercise.metric)}</select></label>
@@ -545,27 +603,20 @@ function workoutForm(item, isRoutine) {
           </div>
           ${supersetEditor === exercise ? supersetSelector(item, exercise, partner) : ''}
           <small data-previous ${previous ? '' : 'hidden'}>${previous ? `Ultima sessione · ${completed(previous).map(set => setSummary(set, previous.metric)).join(' / ')}` : ''}</small>
-          <div>${exercise.sets.map((set, index) => `<div class="set with-menu" data-set="${esc(set.id)}">
-            <small>Serie ${index + 1}</small>
+          <div>${exercise.sets.map((set, index) => `<div class="set" data-set="${esc(set.id)}">
+            <div class="card-menu-heading set-heading"><small>Serie ${index + 1}</small>
+              ${actionMenu('serie ' + (index + 1), button('Elimina serie', 'remove-set', '', 'danger'))}</div>
             ${exercise.metric === 'load' ? setField('kg', 'load', set, 'any') : ''}
             ${['load', 'reps'].includes(exercise.metric) ? setField('Rip.', 'reps', set, 1) : setField('Secondi', 'seconds', set, 'any')}
             ${exercise.metric === 'distance' ? setField('km', 'distance', set, 'any') : ''}
             ${showRpe ? setField('RPE', 'rpe', set, '0.5', 10) : ''}
-            <label>Tipo <select name="kind">${options(choices(SET_KINDS), set.kind ?? 'Normale')}</select></label>
-            ${actionMenu('serie ' + (index + 1), button('Elimina serie', 'remove-set', '', 'danger'))}</div>`).join('')}</div>
-          <div class="actions">${button('Aggiungi serie', 'add-set')}
-            ${isRoutine ? '' : `<button type="button" class="secondary" data-action="exercise-rest" aria-label="Avvia recupero" title="Avvia recupero" ${exercise.rest > 0 ? '' : 'hidden'}>◷</button>`}</div></div>
-          ${actionMenu(exercise.name || 'esercizio',
-              button(linked ? 'Cambia superserie' : 'Imposta superserie', 'open-superset'),
-              ...(linked && !paired ? [button(showSuperset ? 'Nascondi superserie' : 'Mostra superserie', showSuperset ? 'hide-superset' : 'show-superset')] : []),
-              ...(linked ? [button('Rimuovi superserie', 'remove-superset')] : []),
-              showRpe ? button('Nascondi RPE', 'hide-rpe') : button('Mostra RPE', 'show-rpe'),
-              button('Rimuovi esercizio', 'remove-exercise', '', 'danger'))}
+            <label>Tipo <select name="kind">${options(choices(SET_KINDS), set.kind ?? 'Normale')}</select></label></div>`).join('')}</div>
+          <div class="actions">${button('Aggiungi serie', 'add-set')}</div></div>
         </section>`;
       })}
       <section class="card actions${isRoutine ? '' : ' workout-footer'}">${button('Aggiungi esercizio', 'add-exercise')}
-        <button type="submit">${isRoutine ? 'Salva scheda' : 'Salva allenamento'}</button>
-        ${isRoutine ? button('Annulla', 'leave-workout') : ''}</section>
+        <button type="submit">${['planned', 'active'].includes(previewMode) ? 'Applica modifiche' : previewMode === 'saved' ? 'Salva modifiche' : isRoutine ? 'Salva scheda' : 'Salva allenamento'}</button>
+        ${previewMode ? button('Annulla', 'cancel-session-edit') : isRoutine ? button('Annulla', 'leave-workout') : ''}</section>
     </form>`;
 }
 
@@ -574,7 +625,7 @@ function updateWorkoutClock() {
   if (output && state.draft) output.textContent = clock(elapsed(state.draft));
 }
 
-const activeWorkout = () => workoutEditor === 'routine' ? routine : state.draft;
+const activeWorkout = () => workoutEditor === 'preview-edit' ? sessionPreview?.edit : workoutEditor === 'routine' ? routine : state.draft;
 function draftFrom(source) {
   const copy = source ? structuredClone(source) : baseWorkout();
   copy.id = id();
@@ -586,14 +637,31 @@ function draftFrom(source) {
   return copy;
 }
 
-function openDraft(item) {
-  if (state.draft) return notify('Salva o scarta la sessione in corso prima di aprirne un’altra.');
-  state.draft = item;
-  expandedExercises.clear();
-  workoutEditor = 'draft';
-  persist();
-  if (page() === 'allenamenti') render();
-  else location.hash = 'allenamenti';
+function showWorkoutOverview(item, kind) {
+  sessionPreview = { item, kind };
+  workoutEditor = 'preview';
+  if (page() === 'allenamenti') return renderWorkoutPage();
+  location.hash = 'allenamenti';
+}
+
+function workoutError(item) {
+  if (!clean(item.name) || item.exercises.some(row => !clean(row.name))) return 'Compila il nome dell’allenamento e degli esercizi.';
+  if (item.type === 'Circuito' && item.circuitEntry === 'per-round' && item.rounds < 1) return 'Inserisci il numero di giri.';
+  return '';
+}
+
+function saveCompletedWorkout(item) {
+  const slot = state.workoutProgram.find(row => row.id === item.programSlot);
+  if (slot && slot.weekday !== weekday(item.date)) delete item.programSlot;
+  if (item.programSlot && state.workouts.some(row => row.id !== item.id && row.programSlot === item.programSlot && row.date === item.date)) {
+    notify('La sessione prevista è già registrata per questa data.');
+    return false;
+  }
+  item.elapsed = elapsed(item);
+  item.started = null;
+  remove(state.workouts, item.id);
+  state.workouts.push(item);
+  return true;
 }
 
 function chartAxis(points, unit, integerTicks, top, paceScale = false) {
@@ -796,7 +864,7 @@ function weights() {
       <div id="weight-chart">${chart('weight', series, 'kg', range, { secondaryUnit: 'kcal' })}</div></section>
     ${macroStatistics()}
     <section class="card">${historyHeading('Storico pesate', 'weight', sorted.length)}<div ${expandedHistories.has('weight') ? '' : 'hidden'}>${historyList(sorted.reverse(), 'weight', row =>
-      `<div class="entry row with-menu"><span><strong>${fmt.format(row.kg)} kg</strong> · ${dateLabel(row.date)}</span>
+      `<div class="entry card-menu-heading"><span><strong>${fmt.format(row.kg)} kg</strong> · ${dateLabel(row.date)}</span>
       ${actionMenu('pesata', button('Modifica', 'edit-weight', row.id), button('Elimina', 'delete-weight', row.id, 'danger'))}</div>`, 'Nessuna pesata ancora.')}</div></section></div>`;
 }
 
@@ -858,12 +926,15 @@ function workoutProgram() {
       const template = routines.get(slot.routineId);
       const logged = state.workouts.find(item => item.programSlot === slot.id && item.date === programDate);
       const draft = state.draft?.programSlot === slot.id && state.draft.date === programDate;
-      return `<article class="entry row with-menu">
+      const logPast = past && !logged && !draft;
+      return `<article class="entry"><div class="card-menu-heading">
         <div><strong>${esc(template.name)}</strong><br><small>${esc(template.type)} · ${template.exercises.length} esercizi${logged ? ' · Completato' : ''}</small></div>
-        <div class="actions">${logged ? button('Apri sessione', 'edit-workout', logged.id) :
-          draft ? button('Riprendi', 'resume', '', '') : programDate <= day() ?
-            button(past ? 'Registra sessione' : 'Avvia', 'start-program-slot', slot.id, '') : ''}
-          ${actionMenu(template.name, button('Rimuovi dal programma', 'remove-program-slot', slot.id, 'danger'))}</div></article>`;
+        <div class="heading-primary-action">${logged ? button('Apri sessione', 'edit-workout', logged.id) :
+          draft ? button('Riprendi', 'resume', '', '') : programDate === day() ?
+            button('Avvia', 'start-program-slot', slot.id, '') : ''}</div>
+        ${actionMenu(template.name, button('Rimuovi dal programma', 'remove-program-slot', slot.id, 'danger'))}</div>
+        ${logPast ? `<div class="program-entry-record">${button('Registra sessione', 'start-program-slot', slot.id, '')}</div>` : ''}
+      </article>`;
     }).join('') + copyDayForm('workouts', selected) : empty('Nessuna scheda assegnata a questo giorno.')}
     <details id="program-assignment" ${assignment?.open ? 'open' : ''}><summary>Assegna una scheda</summary>
     ${routines.size ? `<form class="fields" id="assign-program-routine">
@@ -889,15 +960,15 @@ function plannedDay() {
     ${planMode(nutritionDate) === 'custom' ? `<label>Tipo di giornata <select id="daily-meal-type">${options({
       '': 'Da assegnare', ...Object.fromEntries(state.mealDayTypes.map(item => [item.id, item.name]))
     }, assignedType(nutritionDate))}</select></label>` : ''}
-    ${rows.length ? rows.map(({ slot, meal, logged, skipped }) => `<article class="entry with-menu plan-meal">
-      <h3>${esc((logged ?? meal).name)}</h3>
-      <small><span class="meal-status ${logged ? 'done' : skipped ? 'skipped' : 'pending'}">${logged ? 'Registrato' : skipped ? 'Saltato' : 'Da confermare'}</span> · ${mealCalories(logged ?? meal)}</small>
-      ${mealDescription(logged ?? meal)}
-      ${!logged && !skipped ? button('Conferma pasto', 'confirm-plan-meal', slot.id) : ''}
+    ${rows.length ? rows.map(({ slot, meal, logged, skipped }) => `<article class="entry plan-meal">
+      <div class="card-menu-heading"><h3>${esc((logged ?? meal).name)}</h3>
       ${actionMenu(meal.name, button('Modifica', 'edit-daily-plan', slot.id),
         ...(logged ? [] : [button(skipped ? 'Ripristina pasto' : 'Salta pasto', 'toggle-plan-skip', slot.id),
           button('Elimina per oggi', 'delete-daily-plan', slot.id, 'danger')]),
-        button('Elimina dal piano', 'delete-recurring-plan', slot.id, 'danger'))}
+        button('Elimina dal piano', 'delete-recurring-plan', slot.id, 'danger'))}</div>
+      <small><span class="meal-status ${logged ? 'done' : skipped ? 'skipped' : 'pending'}">${logged ? 'Registrato' : skipped ? 'Saltato' : 'Da confermare'}</span> · ${mealCalories(logged ?? meal)}</small>
+      ${mealDescription(logged ?? meal)}
+      ${!logged && !skipped ? button('Conferma pasto', 'confirm-plan-meal', slot.id) : ''}
     </article>`).join('') : empty('Nessun pasto previsto per questo giorno.')}</section>`;
 }
 
@@ -911,12 +982,13 @@ function weeklyPlan() {
     <div class="weekday-picker" role="group" aria-label="Giorno del piano">${weekDaysInOrder.map(index =>
       `<button type="button" class="secondary" data-action="pick-plan-day" data-key="${index}" aria-pressed="${index === selected}">${weekdays[index]}</button>`).join('')}</div>
     <small>Modifiche valide da ${weekdays[selected].toLowerCase()} ${dateLabel(date)}.</small>
-    ${rows.length ? rows.map(({ slot, meal }, index) => `<article class="entry with-menu plan-meal">
-      <h3>${esc(meal.name)}</h3><small>${mealCalories(meal)}</small>${mealDescription(meal)}
+    ${rows.length ? rows.map(({ slot, meal }, index) => `<article class="entry plan-meal">
+      <div class="card-menu-heading"><h3>${esc(meal.name)}</h3>
       ${actionMenu(meal.name, button('Modifica', 'edit-weekly-plan', slot.id),
         ...(index > 0 ? [button('Sposta su', 'plan-move-up', slot.id)] : []),
         ...(index < rows.length - 1 ? [button('Sposta giù', 'plan-move-down', slot.id)] : []),
-        button('Rimuovi dal piano', 'remove-plan-meal', slot.id, 'danger'))}</article>`).join('') + copyDayForm('meals', selected) : empty('Aggiungi il primo pasto previsto per questo giorno.')}
+        button('Rimuovi dal piano', 'remove-plan-meal', slot.id, 'danger'))}</div>
+      <small>${mealCalories(meal)}</small>${mealDescription(meal)}</article>`).join('') + copyDayForm('meals', selected) : empty('Aggiungi il primo pasto previsto per questo giorno.')}
     ${state.mealPlan.length ? `<details class="copy-day"><summary>Svuota piano</summary>
       <form class="stack" id="clear-meal-plan">
         ${required(field('Rimuovi i pasti dal', 'date', nutritionDate, 'type="date"'))}
@@ -938,12 +1010,12 @@ function customMealPlan() {
       <form class="fields" id="rename-meal-day-type">${required(field('Nome della giornata', 'name', selected.name))}<button type="submit">Rinomina</button></form>
       ${button('Aggiungi pasto previsto', 'new-plan-meal', '', '')}
       <small>Modifiche valide dal ${dateLabel(nutritionDate)}.</small>
-      ${rows.length ? rows.map(({ slot, meal }, index) => `<article class="entry plan-meal with-menu"><h3>${esc(meal.name)}</h3>
-        <small>${mealCalories(meal)}</small>${mealDescription(meal)}
+      ${rows.length ? rows.map(({ slot, meal }, index) => `<article class="entry plan-meal"><div class="card-menu-heading"><h3>${esc(meal.name)}</h3>
         ${actionMenu(meal.name, button('Modifica', 'edit-weekly-plan', slot.id),
           ...(index ? [button('Sposta su', 'plan-move-up', slot.id)] : []),
           ...(index < rows.length - 1 ? [button('Sposta giù', 'plan-move-down', slot.id)] : []),
-          button('Elimina dal piano', 'remove-plan-meal', slot.id, 'danger'))}</article>`).join('') : empty('Aggiungi i pasti di questa tipologia.')}` : empty('Crea una tipologia di giornata per iniziare.')}
+          button('Elimina dal piano', 'remove-plan-meal', slot.id, 'danger'))}</div>
+        <small>${mealCalories(meal)}</small>${mealDescription(meal)}</article>`).join('') : empty('Aggiungi i pasti di questa tipologia.')}` : empty('Crea una tipologia di giornata per iniziare.')}
     <form id="assign-meal-week" class="stack"><h3>Assegna le giornate · ${dateRangeLabel(start, nextDate(start, 6))}</h3>
       ${Array.from({ length: 7 }, (_, index) => {
         const date = nextDate(start, index);
@@ -990,7 +1062,7 @@ function planMealForm() {
       ${numeric('Stima del pasto (kcal)', 'kcal', meal.manual)}</div>
     <label>Descrizione <textarea name="note" rows="2" placeholder="Es. Yogurt con avena e frutta">${esc(meal.note)}</textarea></label>
     ${meal.items.length ? '<small>Modifica la quantità per ricalcolare automaticamente i nutrienti già inseriti.</small>' : ''}
-    ${meal.items.map((item, index) => `<div class="entry with-menu">
+    ${meal.items.map((item, index) => `<div class="entry disclosure-with-menu">
       <details ${item.name ? '' : 'open'}><summary>${esc(item.name || 'Nuovo alimento')}</summary>
       <div class="fields">${required(field('Alimento', `item-name-${index}`, item.name))}
         ${portionFields(item, `-${index}`)}
@@ -1052,10 +1124,10 @@ function shoppingList() {
       bottiglia: 'bottiglie', fetta: 'fette' };
     return `${fmt.format(quantity)} ${quantity === 1 ? unit : plural[unit] ?? unit}`;
   };
-  const item = (row, detail, actions) => `<li ${actions.length ? 'class="with-menu"' : ''} data-shopping-name="${esc(row.name)}"><label class="shopping-item">
+  const item = (row, detail, actions) => `<li data-shopping-name="${esc(row.name)}"><div class="card-menu-heading"><label class="shopping-item">
     <input type="checkbox" data-shopping-item="${esc(row.id)}" ${checked.has(row.id) ? 'checked' : ''}>
-    <span><strong>${esc(row.name)}</strong><small>${detail}</small></span></label>
-    ${actions.length ? actionMenu(row.name, ...actions) : ''}</li>`;
+    <span><strong>${esc(row.name)}</strong></span></label>
+    ${actions.length ? actionMenu(row.name, ...actions) : ''}</div><small class="shopping-detail">${detail}</small></li>`;
   const categories = new Map();
   for (const row of measured) {
     const category = shoppingCategory(row.name);
@@ -1133,15 +1205,17 @@ function nutrition() {
       <dl class="macro-totals" aria-labelledby="macro-heading">${macroTotals.join('')}</dl></div>` : ''}</section>
     ${plannedDay()}${planEditor ? planMealForm() : ''}
     <section class="card"><div class="row"><h2>Pasti registrati</h2>${button('Aggiungi pasto', 'new-meal', '', '')}</div>
-    ${meals.length ? meals.map(item => `<div class="entry row with-menu"><div><strong>${esc(item.name || 'Nuovo pasto')}</strong><br><small>${mealCalories(item)} · ${item.items.length} alimenti</small>${item.note ? `<p class="meal-note">${esc(item.note)}</p>` : ''}</div>
-    <div class="actions">${actionMenu(item.name || 'pasto', button('Apri e modifica', 'edit-meal', item.id), button('Elimina', 'delete-meal', item.id, 'danger'))}</div></div>`).join('') :
+    ${meals.length ? meals.map(item => `<div class="entry"><div class="card-menu-heading"><div><strong>${esc(item.name || 'Nuovo pasto')}</strong><br><small>${mealCalories(item)} · ${item.items.length} alimenti</small></div>
+    ${actionMenu(item.name || 'pasto', button('Apri e modifica', 'edit-meal', item.id), button('Elimina', 'delete-meal', item.id, 'danger'))}</div>
+    ${item.note ? `<p class="meal-note">${esc(item.note)}</p>` : ''}</div>`).join('') :
     empty('Puoi registrare un pasto come stima o aggiungere i singoli alimenti.')}</section>
     ${meal ? mealForm(meal) : ''}
     <div class="grid"><section class="card"><h2>Preferiti e ricette</h2>
-    ${state.favorites.length ? state.favorites.map(item => `<div class="entry stack with-menu"><span>${esc(item.name)} <small>· ${mealCalories(item)}${hasMealCalories(item) ? ' per porzione' : ''}</small></span>
+    ${state.favorites.length ? state.favorites.map(item => `<div class="entry stack"><div class="card-menu-heading"><span>${esc(item.name)} <small>· ${mealCalories(item)}${hasMealCalories(item) ? ' per porzione' : ''}</small></span>
+      ${actionMenu(item.name, button('Elimina', 'delete-favorite', item.id, 'danger'))}</div>
       <form class="fields favorite-form"><input type="hidden" name="favorite" value="${esc(item.id)}">
       ${required(numeric('Porzioni', 'portions', 1, .01, 'any', 1000))}
-      <button type="submit">Aggiungi</button>${actionMenu(item.name, button('Elimina', 'delete-favorite', item.id, 'danger'))}</form></div>`).join('') : empty('Apri un pasto per salvarlo e riutilizzarlo.')}</section>
+      <button type="submit">Aggiungi</button></form></div>`).join('') : empty('Apri un pasto per salvarlo e riutilizzarlo.')}</section>
     <section class="card"><h2>Copia un pasto passato</h2><form id="copy-meal" class="stack">
     <label>Pasto <select name="source" required><option value="">Scegli un pasto</option>${[...state.foods].sort(byNewest).filter(row => row.date !== nutritionDate)
       .flatMap(row => row.meals.map(item => `<option value="${esc(item.id)}">${dateLabel(row.date)} · ${esc(item.name || 'Pasto')}</option>`)).join('')}</select></label>
@@ -1156,7 +1230,7 @@ function mealForm(meal) {
     ${numeric('Stima del pasto (kcal)', 'kcal', meal.manual)}<button type="submit">Salva pasto</button></form>
     ${meal.manual !== null ? `<small>${fmt.format(sum)} kcal dagli alimenti · ${totalLabel(meal.manual, sum)}</small>
     ${button('Usa somma degli alimenti', 'clear-meal-total')}` : ''}
-    ${meal.items.map(item => `<div class="entry with-menu"><details ${item.id === foodEdit ? 'open' : ''}>
+    ${meal.items.map(item => `<div class="entry disclosure-with-menu"><details ${item.id === foodEdit ? 'open' : ''}>
       <summary>${esc(item.name)}</summary>
       ${item.id === foodEdit ? foodForm(edited) : `<p>${esc(foodLabel(item))}${item.kcal === null ? '' : ` · ${fmt.format(item.kcal)} kcal`}</p>
         ${[['protein', 'Proteine'], ['carbs', 'Carboidrati'], ['fat', 'Grassi']].filter(([key]) => item[key] != null)
@@ -1292,12 +1366,13 @@ function agenda() {
   const edited = state.appointments.find(item => item.id === appointmentEdit);
   const appointments = [...state.appointments].sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
   const upcoming = new Set(upcomingAppointments().map(item => item.id));
-  const rows = list => list.length ? list.map(item => `<article class="entry with-menu">
-    <h3>${esc(item.title)}</h3><p>${dateLabel(item.date)} · ${esc(item.time)}</p>
+  const rows = list => list.length ? list.map(item => `<article class="entry">
+    <div class="card-menu-heading"><h3>${esc(item.title)}</h3>
+    ${actionMenu(item.title, button('Esporta ICS', 'export-appointment', item.id), button('Modifica', 'edit-appointment', item.id),
+      button('Elimina', 'delete-appointment', item.id, 'danger'))}</div><p>${dateLabel(item.date)} · ${esc(item.time)}</p>
     ${item.place ? `<small>${esc(item.place)}</small>` : ''}${item.note ? `<p class="meal-note">${esc(item.note)}</p>` : ''}
     ${upcoming.has(item.id) && item.reminder && item.reminder !== 'off' ? `<p><small>Promemoria · ${item.reminderSeen ? 'Visualizzato' : appointmentReminders[item.reminder]}</small></p>` : ''}
-    ${actionMenu(item.title, button('Esporta ICS', 'export-appointment', item.id), button('Modifica', 'edit-appointment', item.id),
-      button('Elimina', 'delete-appointment', item.id, 'danger'))}</article>`).join('') : empty('Nessun appuntamento.');
+    </article>`).join('') : empty('Nessun appuntamento.');
   return `${intro('Agenda')}<div class="stack">
     <form class="card" id="appointment-form"><h2>${edited ? 'Modifica appuntamento' : 'Nuovo appuntamento'}</h2>
       ${required(field('Titolo', 'title', edited?.title, 'placeholder="Es. Nutrizionista"'))}
@@ -1552,12 +1627,14 @@ const infoSections = [
     ['Riprendere un allenamento', 'Se una sessione è ancora in corso, usa Riprendi allenamento. Ultimi allenamenti mostra fino a tre sessioni salvate in ordine di data. Lo storico completo si trova in Allenamenti.']],
   ['allenamenti', 'Allenamenti', 'Crea schede, pianifica le sessioni e registra gli esercizi.',
     ['Cardio GPS', 'Nell’app Android apri Cardio GPS con la freccia, scegli corsa, camminata o bicicletta e premi Avvia GPS consentendo la posizione precisa. Chiudendo la card la registrazione continua e lo stato resta accanto al titolo. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo, velocità media e tempi dei singoli chilometri nello storico.'],
-    ['Avvio e salvataggio', 'Scegli Avvia ora, una scheda salvata o una sessione del programma. Per inserire un allenamento già svolto usa Registra a posteriori e imposta data e tempo. Puoi scegliere Sala pesi, Circuito, Cardio o Altro e aggiungere note.', 'Il cronometro della sessione può essere avviato e sospeso. Salva allenamento registra la sessione nello storico. Il menu ⋯ nel primo riquadro permette di tornare alle schede e riprendere la bozza più avanti oppure scartarla con conferma.'],
-    ['Schede e programma', 'Nel menu ⋯ di Schede trovi Nuova scheda e Importa scheda o programma. Nel programma settimanale seleziona il giorno e apri Assegna una scheda con la freccia. Puoi assegnare più schede allo stesso giorno e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente.', 'Seleziona la data del programma per vedere le schede previste, avviare o registrare una sessione passata e aprire una già completata. Le sessioni sono legate alla data scelta.'],
+    ['Anteprima e avvio', 'Avvia ora, Avvia da Schede o Programma settimanale e Duplica aprono un’anteprima con il riepilogo e gli esercizi. Tocca la freccia di un esercizio per leggere le serie. Nel menu ⋯ trovi Modifica e Indietro. Le modifiche fatte qui valgono per la sessione. Inizia allenamento fa partire il cronometro nella stessa vista.'],
+    ['Allenamento in corso', 'Il cronometro resta visibile con il pulsante di pausa o ripresa. Nel menu ⋯ del riepilogo trovi Salva allenamento, Modifica, Indietro e Scarta bozza. Applica modifiche ti riporta al riepilogo. Usa Riprendi dall’elenco per ritrovare la sessione in corso.'],
+    ['Registrare una sessione passata', 'Usa Registra a posteriori oppure seleziona un giorno passato nel Programma settimanale. Per una scheda ancora da registrare, il pulsante Registra sessione si trova sotto il nome e il riepilogo. Nel menu ⋯ dell’anteprima scegli Modifica per inserire i dati senza avviare il cronometro.'],
+    ['Schede e programma', 'Nel menu ⋯ della card Schede trovi Nuova scheda e Importa scheda o programma. Dal menu ⋯ di una singola scheda, Dettagli apre la sua anteprima. Da lì puoi scegliere Inizia allenamento per usarla oppure Modifica nel menu ⋯ per aggiornare la scheda salvata.', 'Nel Programma settimanale seleziona il giorno e apri Assegna una scheda con la freccia. Puoi assegnare più schede allo stesso giorno e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente. Le sessioni sono legate alla data scelta.'],
     ['Esercizi e serie', 'Tocca il nome dell’esercizio o la freccia per aprire o chiudere la card. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Dal menu ⋯ puoi mostrare o nascondere RPE. I valori già inseriti si conservano.', 'Nel menu ⋯ scegli Imposta superserie, seleziona un altro esercizio della scheda e premi Collega esercizi. Puoi cambiare o rimuovere il collegamento da entrambi gli esercizi.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
     ['Recuperi e timer', 'Imposta i secondi di recupero nell’esercizio e usa l’icona del cronometro per avviarli. Il Timer in alto offre cronometro, conto alla rovescia e intervalli lavoro/pausa, con avvio, pausa e azzeramento. Gli avvisi a schermo bloccato dipendono dal browser e dal dispositivo.'],
     ['Superserie', 'I due esercizi collegati compaiono uno sotto l’altro in un unico blocco Superserie, sia nella scheda sia durante l’allenamento. Ogni esercizio ha la propria freccia e il proprio menu ⋯. Le serie e il volume si registrano per ciascun esercizio. Rimuovendo il collegamento, gli esercizi tornano nel loro ordine originale.'],
-    ['Storico', 'Tocca la freccia a sinistra di Storico per aprirlo, filtrare per tipologia e sfogliare dieci voci per pagina. Il menu ⋯ permette di modificare, duplicare, creare una scheda da una sessione salvata o eliminarla.'],
+    ['Storico', 'Tocca la freccia a sinistra di Storico per aprirlo, filtrare per tipologia e sfogliare dieci voci per pagina. Dal menu ⋯ della sessione scegli Dettagli per consultarla. Nel menu ⋯ dei Dettagli trovi Modifica e Indietro. Dall’elenco puoi anche duplicare la sessione, crearne una scheda oppure eliminarla.'],
     ['Intertempi GPS', 'Nello storico apri Dettagli GPS per vedere il riepilogo, compresi passo e velocità del chilometro più rapido. In Tempi per chilometro scegli Barre o Linea e Passo o Velocità. Tocca una barra o un punto per leggere distanza, durata, passo e velocità dell’intertempo. L’ultimo tratto parziale è indicato separatamente.']],
   ['peso', 'Peso', 'Registra il peso e confronta l’andamento con le calorie assunte.',
     ['Pesate', 'Inserisci data e peso in kg e salva. Tocca la freccia a sinistra di Storico pesate per aprire o chiudere l’elenco. Puoi correggere o eliminare una pesata dal suo menu ⋯. Se inserisci una seconda pesata per la stessa data, FitLog chiede se vuoi sostituire quella esistente. Lo storico mostra dieci voci per pagina.'],
@@ -2099,24 +2176,58 @@ view.addEventListener('click', async event => {
       render();
       return view.querySelector(`[data-action="open-file-import"][data-key="${type}"]`)?.focus();
     }
-    case 'start': {
-      const draft = draftFrom();
-      draft.started = Date.now();
-      return openDraft(draft);
-    }
-    case 'past': return openDraft(draftFrom());
+    case 'start': return showWorkoutOverview(draftFrom(), 'planned');
+    case 'past': return showWorkoutOverview(draftFrom(), 'past');
     case 'resume':
-      expandedExercises.clear();
-      workoutEditor = 'draft';
-      if (page() === 'allenamenti') return render();
-      location.hash = 'allenamenti';
-      return;
+      return state.draft && showWorkoutOverview(state.draft, 'active');
     case 'start-routine': {
       if (!template) return;
-      const draft = draftFrom(template);
-      draft.started = Date.now();
-      return openDraft(draft);
+      return showWorkoutOverview(draftFrom(template), 'planned');
     }
+    case 'begin-preview-workout': {
+      if (!sessionPreview || !['planned', 'routine'].includes(sessionPreview.kind)) return;
+      if (state.draft) return notify('Salva o scarta la sessione in corso prima di iniziarne un’altra.');
+      const draft = sessionPreview.kind === 'routine' ? draftFrom(sessionPreview.item) : sessionPreview.item;
+      draft.started = Date.now();
+      state.draft = draft;
+      persist();
+      return showWorkoutOverview(draft, 'active');
+    }
+    case 'preview-clock': {
+      if (sessionPreview?.kind !== 'active' || !state.draft) return;
+      const draft = state.draft;
+      if (draft.started === null) draft.started = Date.now();
+      else {
+        draft.elapsed = elapsed(draft);
+        draft.started = null;
+      }
+      persist();
+      render();
+      return view.querySelector('[data-action="preview-clock"]')?.focus({ preventScroll: true });
+    }
+    case 'save-active-preview': {
+      if (sessionPreview?.kind !== 'active' || !state.draft) return;
+      const draft = state.draft;
+      const error = workoutError(draft);
+      if (error) return notify(error);
+      if (!saveCompletedWorkout(draft)) return;
+      state.draft = null;
+      persist();
+      showWorkoutOverview(draft, 'saved');
+      return notify('Allenamento salvato.');
+    }
+    case 'edit-session-preview':
+      if (!sessionPreview) return;
+      if (sessionPreview.kind === 'saved' && state.draft?.id === sessionPreview.item.id) return notify('Riprendi la bozza per modificare questa sessione.');
+      sessionPreview.edit = structuredClone(sessionPreview.item);
+      expandedExercises.clear();
+      workoutEditor = 'preview-edit';
+      return renderWorkoutPage();
+    case 'cancel-session-edit':
+      sessionPreview.edit = null;
+      supersetEditor = null;
+      workoutEditor = 'preview';
+      return renderWorkoutPage();
     case 'pick-program-day':
       programDate = weekdayDate(programDate, Number(key));
       render();
@@ -2129,19 +2240,26 @@ view.addEventListener('click', async event => {
       const draft = draftFrom(scheduled);
       draft.date = programDate;
       draft.programSlot = key;
-      if (programDate === day()) draft.started = Date.now();
-      return openDraft(draft);
+      return showWorkoutOverview(draft, programDate < day() ? 'past' : 'planned');
     }
     case 'remove-program-slot':
       if (!await confirmAction(trigger, 'Rimuovere la scheda dal programma?', 'Rimuovi',
         'La scheda resterà disponibile tra le schede salvate.')) return;
       remove(state.workoutProgram, key);
       return saveAndRender('Scheda rimossa dal programma.');
-    case 'duplicate': return saved && openDraft(draftFrom(saved));
-    case 'edit-workout': return saved && openDraft(structuredClone(saved));
+    case 'duplicate': return saved && showWorkoutOverview(draftFrom(saved), 'planned');
+    case 'edit-workout':
+      if (!saved) return;
+      sessionPreview = { item: saved, kind: 'saved' };
+      workoutEditor = 'preview';
+      return renderWorkoutPage();
+    case 'edit-routine':
+      if (!template) return;
+      sessionPreview = { item: template, kind: 'routine' };
+      workoutEditor = 'preview';
+      return renderWorkoutPage();
     case 'new-routine':
     case 'new-program-routine':
-    case 'edit-routine':
     case 'make-routine':
       expandedExercises.clear();
       assignNewRoutine = action === 'new-program-routine';
@@ -2150,6 +2268,7 @@ view.addEventListener('click', async event => {
       return render();
     case 'leave-workout':
       routine = null;
+      sessionPreview = null;
       assignNewRoutine = false;
       workoutEditor = '';
       return render();
@@ -2157,6 +2276,7 @@ view.addEventListener('click', async event => {
       if (!await confirmAction(trigger, 'Scartare la bozza?', 'Scarta',
         'I dati inseriti nella sessione in corso verranno scartati.')) return;
       state.draft = null;
+      sessionPreview = null;
       workoutEditor = '';
       return saveAndRender('Bozza scartata.');
     case 'delete-workout':
@@ -2171,13 +2291,6 @@ view.addEventListener('click', async event => {
       if (action === 'delete-routine') state.workoutProgram = state.workoutProgram.filter(slot => slot.routineId !== key);
       return saveAndRender('Voce eliminata.');
     }
-    case 'workout-clock':
-      if (item.started === null) item.started = Date.now();
-      else {
-        item.elapsed = elapsed(item);
-        item.started = null;
-      }
-      break;
     case 'exercise-rest': {
       const [exercise] = findSet(trigger, item);
       if (exercise.rest > 0) timer.recover(exercise.rest);
@@ -2237,7 +2350,7 @@ view.addEventListener('click', async event => {
       if (show && !isSuperset) expandedExercises.add(exercise.id);
       render();
       const section = view.querySelector(`[data-exercise="${CSS.escape(exercise.id)}"]`);
-      const menu = section?.querySelector(':scope > .action-menu > summary');
+      const menu = section?.querySelector(':scope > .card-menu-heading > .action-menu > summary');
       if (!show || isSuperset) return menu?.focus({ preventScroll: true });
       (section?.querySelector('[name="rpe"]') ?? section?.querySelector('[data-action="add-set"]'))?.focus();
       return;
@@ -2433,7 +2546,6 @@ view.addEventListener('click', async event => {
     case 'export-csv': return exportCsv();
     default: return;
   }
-  if (workoutEditor === 'draft') persist();
   render();
   if (action === 'add-exercise') view.querySelectorAll('[name="exercise-name"]').item(item.exercises.length - 1)?.focus();
 });
@@ -2453,14 +2565,9 @@ function readWorkoutInput(target) {
   }
   if (name === 'exercise-name') exercise.name = value;
   if (name === 'metric') exercise.metric = value;
-  if (name === 'rest') {
-    exercise.rest = Number(value);
-    const recovery = target.closest('[data-exercise]').querySelector('[data-action="exercise-rest"]');
-    if (recovery) recovery.hidden = exercise.rest === 0;
-  }
+  if (name === 'rest') exercise.rest = Number(value);
   if (set && ['load', 'reps', 'seconds', 'distance', 'rpe'].includes(name)) set[name] = number(value) ?? '';
   if (name === 'kind') set.kind = value;
-  if (workoutEditor === 'draft') persist();
 }
 
 const portionReferences = new WeakMap();
@@ -2548,7 +2655,7 @@ view.addEventListener('change', ({ target }) => {
     if (target.name === 'exercise-name') {
       const item = activeWorkout();
       const [exercise] = findSet(target, item);
-      const previous = workoutEditor === 'draft' ? lastExercise(exercise.name, item.id) : null;
+      const previous = sessionPreview?.kind === 'routine' || workoutEditor === 'routine' ? null : lastExercise(exercise.name, item.id);
       const summary = target.closest('[data-exercise]').querySelector('[data-previous]');
       summary.textContent = previous ?
         'Ultima sessione · ' + completed(previous).map(set => setSummary(set, previous.metric)).join(' / ') : '';
@@ -2780,25 +2887,39 @@ view.addEventListener('submit', async event => {
   }
   if (form.id === 'workout-form') {
     const item = activeWorkout();
-    const isRoutine = workoutEditor === 'routine';
-    if (!clean(item.name) || item.exercises.some(row => !clean(row.name))) return notify('Compila il nome dell’allenamento e degli esercizi.');
-    if (item.type === 'Circuito' && item.circuitEntry === 'per-round' && item.rounds < 1) return notify('Inserisci il numero di giri.');
+    const editingPreview = workoutEditor === 'preview-edit';
+    const isRoutine = workoutEditor === 'routine' || (editingPreview && sessionPreview.kind === 'routine');
+    const error = workoutError(item);
+    if (error) return notify(error);
     item.name = clean(item.name);
     item.exercises.forEach(row => { row.name = clean(row.name); });
-    const destination = isRoutine ? state.routines : state.workouts;
-    if (!isRoutine) {
-      const slot = state.workoutProgram.find(row => row.id === item.programSlot);
-      if (slot && slot.weekday !== weekday(item.date)) delete item.programSlot;
-      if (item.programSlot && destination.some(row => row.id !== item.id && row.programSlot === item.programSlot && row.date === item.date)) {
-        return notify('La sessione prevista è già registrata per questa data.');
+    if (editingPreview && ['planned', 'active'].includes(sessionPreview.kind)) {
+      if (sessionPreview.kind === 'active') {
+        state.draft = item;
+        persist();
       }
-      item.elapsed = elapsed(item);
-      item.started = null;
-      state.draft = null;
+      sessionPreview.item = item;
+      sessionPreview.edit = null;
+      supersetEditor = null;
+      workoutEditor = 'preview';
+      return renderWorkoutPage();
     }
-    remove(destination, item.id);
-    destination.push(item);
-    if (isRoutine && assignNewRoutine) addProgramRoutine(weekday(programDate), item.id);
+    if (isRoutine) {
+      remove(state.routines, item.id);
+      state.routines.push(item);
+    } else {
+      if (!saveCompletedWorkout(item)) return;
+      if (!editingPreview) state.draft = null;
+    }
+    if (editingPreview) {
+      sessionPreview = { item, kind: isRoutine ? 'routine' : 'saved' };
+      supersetEditor = null;
+      workoutEditor = 'preview';
+      persist();
+      renderWorkoutPage();
+      return notify(isRoutine ? 'Scheda salvata.' : 'Allenamento salvato.');
+    }
+    if (isRoutine && assignNewRoutine && !editingPreview) addProgramRoutine(weekday(programDate), item.id);
     const message = isRoutine && assignNewRoutine ? 'Scheda salvata e assegnata al giorno.' :
       isRoutine ? 'Scheda salvata.' : 'Allenamento salvato.';
     assignNewRoutine = false;
@@ -2868,6 +2989,7 @@ view.addEventListener('submit', async event => {
       assignNewRoutine = false;
       planEditor = null;
       workoutEditor = weightEdit = mealEdit = foodEdit = '';
+      sessionPreview = null;
       timer.refresh();
       render();
       notify('Backup ripristinato.');

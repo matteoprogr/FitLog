@@ -90,14 +90,8 @@ textarea { resize: vertical; }
 .entry:first-child { border-top: 0; }
 .set { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem; padding: .55rem 0; border-bottom: 1px solid var(--line); }
 .set > label { flex: 1 1 5rem; font-size: .83rem; }
-.set > small { flex: 0 0 100%; }
+.set-heading { flex: 0 0 100%; }
 .set button { padding: .45rem .65rem; }
-.with-menu { position: relative; padding-inline-end: 3.3rem; overflow-wrap: anywhere; min-height: 3.75rem; }
-.with-menu > .action-menu, .with-menu > .actions > .action-menu, .with-menu > form > .action-menu { position: absolute; top: .55rem; right: 0; }
-.with-menu.card { padding-inline-end: 4.5rem; }
-.with-menu.card > .actions > .action-menu, .with-menu.card > .action-menu { top: .9rem; right: 1.15rem; }
-.workout-details.with-menu { padding-inline-end: 1.2rem; }
-.workout-details > .fields:first-child { padding-inline-end: 3.3rem; }
 .workout-footer { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
 .workout-footer > button {
   margin: 0;
@@ -138,7 +132,7 @@ textarea { resize: vertical; }
 .copy-day .weekday-picker { gap: .45rem .9rem; }
 .shopping-items { list-style: none; padding: 0; }
 .shopping-item { grid-template-columns: auto 1fr; align-items: center; gap: .75rem; min-height: 2.75rem; padding: .45rem 0; cursor: pointer; }
-.shopping-item small { display: block; font-weight: 400; }
+.shopping-detail { display: block; overflow-wrap: anywhere; }
 .shopping-item span { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .shopping-item input:checked + span strong { text-decoration: line-through; }
 .shopping-category > h3 { margin-bottom: .15rem; }
@@ -161,7 +155,15 @@ textarea { resize: vertical; }
 .cardio-stats strong { display: block; color: #183c36; overflow-wrap: anywhere; }
 .cardio-history { width: 100%; }
 .card-menu-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
-.card-menu-heading h2 { margin: 0; }
+.card-menu-heading > * { min-width: 0; overflow-wrap: anywhere; }
+.card-menu-heading > .action-menu { flex: none; }
+.heading-primary-action { margin-inline-start: auto; }
+.heading-primary-action:empty { display: none; }
+.program-entry-record { margin-top: .55rem; }
+.card-menu-heading :is(h2, h3) { margin: 0; }
+.disclosure-with-menu { position: relative; }
+.disclosure-with-menu > details:first-child > summary { min-height: 2.75rem; padding-inline-end: 3.35rem; overflow-wrap: anywhere; }
+.disclosure-with-menu > .action-menu { position: absolute; inset-block-start: .8rem; inset-inline-end: 0; }
 .weight-option > span { flex: 0 0 1em; }
 .card-disclosure-title, #program-assignment > summary { font-weight: 650; }
 .card-disclosure-title { font-size: 1.15rem; }
@@ -192,6 +194,14 @@ textarea { resize: vertical; }
 .superset-card > h2 { margin: 0; }
 .superset-exercise { padding-block-start: .55rem; }
 .superset-exercise + .superset-exercise { border-top: 1px solid var(--line); }
+.session-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: .55rem; }
+.session-summary > div { background: #f3f8f2; border-radius: .65rem; padding: .6rem .75rem; }
+.session-summary dt { font-size: .85rem; }
+.session-summary dd { margin: .2rem 0 0; font-weight: 650; }
+.session-exercise > summary { font-weight: 650; }
+.session-exercise table { width: 100%; border-collapse: collapse; }
+.session-exercise :is(th, td) { padding: .45rem .25rem; text-align: start; border-bottom: 1px solid var(--line); }
+.session-exercise th small { display: block; font-weight: normal; }
 .info-content { display: grid; gap: .75rem; }
 .info-content section > * + * { margin-top: .45rem; }
 .info-content section + section { padding-top: .75rem; border-top: 1px solid var(--line); }
@@ -247,8 +257,6 @@ dialog > * + * { margin-top: .75rem; }
   .masthead { padding-block: max(.9rem, env(safe-area-inset-top)) .9rem; }
   #today { display: none; }
   .card { padding: clamp(.85rem, 4vw, 1.2rem); }
-  .with-menu.card { padding-inline-end: 4.5rem; }
-  .workout-details.with-menu { padding-inline-end: 1.2rem; }
   dialog { position: fixed; inset-block-start: calc(var(--viewport-top, 0px) + max(.5rem, env(safe-area-inset-top))); inset-block-end: calc(var(--viewport-bottom-inset, 0px) + max(.5rem, env(safe-area-inset-bottom))); margin: auto; padding: clamp(.85rem, 4vw, 1.35rem); max-width: min(calc(100% - 1rem), 29rem); }
   .keyboard-open .bottom-nav { visibility: hidden; }
   .keyboard-open .status { bottom: calc(var(--viewport-bottom-inset, 0px) + .5rem); }

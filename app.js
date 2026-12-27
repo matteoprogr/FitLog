@@ -130,6 +130,7 @@ let weightEdit = '';
 let nutritionDate = day();
 let nutritionTab = 'diary';
 let shoppingDate = null;
+const shoppingGroupState = new Map();
 let shoppingEditor = null;
 let planDay = null;
 let planType = '';
@@ -1124,22 +1125,46 @@ function shoppingList() {
       bottiglia: 'bottiglie', fetta: 'fette' };
     return `${fmt.format(quantity)} ${quantity === 1 ? unit : plural[unit] ?? unit}`;
   };
-  const item = (row, detail, actions) => `<li data-shopping-name="${esc(row.name)}"><div class="card-menu-heading"><label class="shopping-item">
+  const item = (row, amount, detail, actions) => `<li data-shopping-name="${esc(row.name)}"><div class="shopping-row"><label class="shopping-item">
     <input type="checkbox" data-shopping-item="${esc(row.id)}" ${checked.has(row.id) ? 'checked' : ''}>
-    <span><strong>${esc(row.name)}</strong></span></label>
-    ${actions.length ? actionMenu(row.name, ...actions) : ''}</div><small class="shopping-detail">${detail}</small></li>`;
+    <span><strong>${esc(row.name)}</strong></span><small class="shopping-quantity">${esc(amount)}</small></label>
+    ${actions.length ? actionMenu(row.name, ...actions) : ''}</div>${detail ? `<small class="shopping-detail">${detail}</small>` : ''}</li>`;
+  const measuredItem = row => item(row, quantity(row),
+    row.manualIds.some(key => manualItems.find(item => item.id === key)?.recurring) ? 'Voce ricorrente' : '', [...row.sources.map(source => {
+      const { original } = resolutions.find(item => item.id === source);
+      return button(row.sources.length === 1 ? 'Modifica nome e quantità' : `Modifica ${esc(original)}`, 'edit-shopping-resolution', source);
+    }), ...row.manualIds.flatMap(key => {
+      const manual = manualItems.find(item => item.id === key);
+      const label = row.manualIds.length === 1 ? 'voce aggiunta' : esc(`${manual.name} · ${fmt.format(manual.quantity)} ${manual.unit}`);
+      return [button(`Modifica ${label}`, 'edit-shopping-item', key), button(`Elimina ${label}`, 'delete-shopping-item', key, 'danger')];
+    })]);
+  const unmeasuredItem = row => item(row, '—', `${dateLabel(row.date)} · ${esc(row.meal)}`, [
+    button('Specifica nome e quantità', 'edit-shopping-resolution', row.source),
+    button('Elimina voce', 'discard-shopping-item', row.id, 'danger')
+  ]);
+  const group = (key, title, rows, markup, initiallyOpen = true) => {
+    const groupKey = `${start}:${key}`;
+    const open = shoppingGroupState.get(groupKey) ?? initiallyOpen;
+    return rows.length ? `<details class="shopping-category" data-shopping-group="${esc(groupKey)}" ${open ? 'open' : ''}>
+      <summary>${esc(title)} <small>· ${rows.length}</small></summary><ul class="shopping-items">${markup}</ul></details>` : '';
+  };
+  const pending = measured.filter(row => !checked.has(row.id));
+  const missing = unmeasured.filter(row => !checked.has(row.id));
+  const purchasedMeasured = measured.filter(row => checked.has(row.id));
+  const purchasedMissing = unmeasured.filter(row => checked.has(row.id));
+  const purchased = [...purchasedMeasured, ...purchasedMissing];
   const categories = new Map();
-  for (const row of measured) {
+  for (const row of pending) {
     const category = shoppingCategory(row.name);
     if (!categories.has(category)) categories.set(category, []);
     categories.get(category).push(row);
   }
-  const remaining = [...measured, ...unmeasured].filter(row => !checked.has(row.id)).length;
+  const remaining = pending.length + missing.length;
   return `<section class="card" id="shopping-list" data-week="${start}">
     <div class="row"><div><h2>Lista della spesa</h2><p>${dateRangeLabel(start, end)}</p></div>
       <label>Settimana di riferimento <input type="date" id="shopping-date" value="${shoppingDate ?? nutritionDate}"></label>
       ${button('Aggiungi voce', 'add-shopping-item', '', '')}</div>
-    <p id="shopping-remaining" role="status">${remaining} voci da acquistare</p>
+    <p id="shopping-remaining" role="status" tabindex="-1">${remaining} ${remaining === 1 ? 'voce da acquistare' : 'voci da acquistare'}</p>
     ${Array.from({ length: 7 }, (_, i) => nextDate(start, i)).some(date => planMode(date) === 'custom' && !assignedType(date)) ?
       '<p class="import-warning">Alcune giornate del piano personalizzato sono ancora da assegnare. La lista potrebbe essere incompleta.</p>' : ''}
     ${edited ? `<form class="stack" id="shopping-resolution">
@@ -1154,21 +1179,14 @@ function shoppingList() {
         ${button('Annulla', 'cancel-shopping-resolution')}
         ${!edited.manual && resolutions.some(row => row.id === edited.id) ? button('Riporta da verificare da questa settimana', 'reset-shopping-resolution') : ''}</div>
     </form>` : ''}
-    ${shoppingCategories.filter(category => categories.has(category)).map(category => `<section class="shopping-category"><h3>${category}</h3><ul class="shopping-items">${categories.get(category).map(row => item(row, quantity(row) +
-      (row.manualIds.some(key => manualItems.find(item => item.id === key)?.recurring) ? ' · Voce ricorrente' : ''), [...row.sources.map(source => {
-      const { original } = resolutions.find(item => item.id === source);
-      return button(row.sources.length === 1 ? 'Modifica nome e quantità' : `Modifica ${esc(original)}`, 'edit-shopping-resolution', source);
-    }), ...row.manualIds.flatMap(key => {
-      const manual = manualItems.find(item => item.id === key);
-      const label = row.manualIds.length === 1 ? 'voce aggiunta' : esc(`${manual.name} · ${fmt.format(manual.quantity)} ${manual.unit}`);
-      return [button(`Modifica ${label}`, 'edit-shopping-item', key), button(`Elimina ${label}`, 'delete-shopping-item', key, 'danger')];
-    })])).join('')}</ul></section>`).join('')}
-    ${unmeasured.length ? `<h3>Quantità da verificare</h3><ul class="shopping-items">${unmeasured.map(row =>
-      item(row, `${dateLabel(row.date)} · ${esc(row.meal)}`, [
-        button('Specifica nome e quantità', 'edit-shopping-resolution', row.source),
-        button('Elimina voce', 'discard-shopping-item', row.id, 'danger')
-      ])).join('')}</ul>` : ''}
-    ${!measured.length && !unmeasured.length ? empty('Nessuna voce da acquistare per questa settimana.') : ''}</section>`;
+    ${shoppingCategories.map(category => {
+      const rows = categories.get(category) ?? [];
+      return group(`category-${category}`, category, rows, rows.map(measuredItem).join(''));
+    }).join('')}
+    ${group('missing', 'Quantità da verificare', missing, missing.map(unmeasuredItem).join(''))}
+    ${!remaining ? empty(purchased.length ? 'Hai spuntato tutte le voci di questa settimana.' : 'Nessuna voce da acquistare per questa settimana.') : ''}
+    ${group('purchased', 'Già acquistati', purchased, purchasedMeasured.map(measuredItem).join('') + purchasedMissing.map(unmeasuredItem).join(''), false)}
+    </section>`;
 }
 
 function nutrition() {
@@ -1648,7 +1666,7 @@ const infoSections = [
     ['Piano settimanale', 'La modalità iniziale associa la dieta ai giorni da lunedì a domenica. Scegli la data di riferimento e aggiungi i pasti, modifica l’ordine o copia tutti i pasti di un giorno verso più giorni. Importa piano accetta un JSON e mostra un’anteprima. Puoi aggiungere i pasti al piano esistente o sostituirlo dalla data scelta. Svuota piano rimuove i pasti previsti da quella data; quelli registrati restano nel diario.'],
     ['Piano personalizzato', 'Nella scheda Piano settimanale o Piano personalizzato, scegli la modalità Personalizzata e premi Applica modalità dalla data desiderata. Crea tipologie di giornata, come Allenamento, Cardio e Riposo, e aggiungi i pasti a ciascuna. In Assegna le giornate indica quale tipologia seguire per ogni data e salva. Puoi anche assegnare il tipo di giornata direttamente dal diario.', 'Il formato JSON meal-plan-custom permette di importare tipologie e, facoltativamente, assegnazioni a date esplicite. Puoi aggiungere o sostituire il piano. I giorni ancora da assegnare vengono segnalati nella lista della spesa.'],
     ['Alimenti, porzioni e preferiti', 'In Modifica pasto tocca il nome o la freccia di un alimento per aprirne i dettagli. Usa quantità e unità separate, scegliendo g, kg, ml, l o pz. Quando cambi la quantità in un’unità compatibile, FitLog ricalcola i nutrienti già disponibili in proporzione. Per esempio, 100 g di pasta con 70 g di carboidrati diventano 84 g di carboidrati a 120 g di pasta.', 'Puoi salvare un pasto nei preferiti o nelle ricette, riusarlo scegliendo il numero di porzioni oppure copiare un pasto passato. Le quantità strutturate e i valori nutrizionali vengono scalati quando cambi il numero di porzioni.'],
-    ['Lista della spesa', 'Seleziona una qualsiasi data della settimana. FitLog usa il piano valido per ciascun giorno, comprese le modifiche occasionali, ed esclude i pasti saltati o rimossi. Le quantità compatibili dello stesso alimento si sommano. Per esempio, 40 g e 60 g di avena diventano 100 g. I prodotti sono raggruppati automaticamente per categoria e le spunte sono salvate per settimana.', 'In Quantità da verificare trovi gli alimenti con porzioni incerte e le descrizioni dei pasti privi di dettagli. Nel menu ⋯ usa Specifica nome e quantità per risolvere tutte le occorrenze della stessa voce da questa settimana in poi. Se inserisci 200 g per due occorrenze di verdure a piacere, la lista avrà 400 g. Puoi correggere la risoluzione, riportarla da verificare o eliminare una singola occorrenza per la settimana.', 'Usa Aggiungi voce per prodotti extra. I nuovi campi partono da 1 pz. Scegli Una tantum o Ricorrente ogni settimana. Le voci ricorrenti compaiono anche nelle settimane successive, con spunte indipendenti. Dal menu puoi correggerle o interromperle dalla settimana selezionata.']],
+    ['Lista della spesa', 'Seleziona una qualsiasi data della settimana. FitLog usa il piano valido per ciascun giorno, comprese le modifiche occasionali, ed esclude i pasti saltati o rimossi. Le quantità compatibili dello stesso alimento si sommano. Per esempio, 40 g e 60 g di avena diventano 100 g. Le quantità sono allineate a destra. Tocca la freccia di una categoria per aprirla o chiuderla. Le voci spuntate passano in Già acquistati, in fondo alla lista. Apri il gruppo e togli la spunta per ripristinare una voce. Le spunte sono salvate per settimana.', 'In Quantità da verificare trovi gli alimenti con porzioni incerte e le descrizioni dei pasti privi di dettagli. Nel menu ⋯ usa Specifica nome e quantità per risolvere tutte le occorrenze della stessa voce da questa settimana in poi. Se inserisci 200 g per due occorrenze di verdure a piacere, la lista avrà 400 g. Puoi correggere la risoluzione, riportarla da verificare o eliminare una singola occorrenza per la settimana.', 'Usa Aggiungi voce per prodotti extra. I nuovi campi partono da 1 pz. Scegli Una tantum o Ricorrente ogni settimana. Le voci ricorrenti compaiono anche nelle settimane successive, con spunte indipendenti. Dal menu puoi correggerle o interromperle dalla settimana selezionata.']],
   ['progressi', 'Progressi', 'Esplora durata, volume e record degli allenamenti.',
     ['Passo e velocità GPS', 'Ogni sessione appare come un singolo punto. Leggi il passo medio in min/km sull’asse sinistro e la velocità media in km/h sull’asse destro. Toccando il punto vedi entrambi i valori e l’eventuale indicazione di rilevazione parziale.'],
     ['Filtri e lettura dei grafici', 'Scegli il periodo corrente della settimana, del mese, dell’anno o un intervallo personalizzato. Filtra per tipologia di allenamento. Il raggruppamento iniziale è per sessione; puoi scegliere anche settimana e mese. I valori sulle tacche verticali sono interi, mentre l’etichetta del punto e Dati del grafico mantengono i decimali quando presenti.'],
@@ -2635,12 +2653,26 @@ view.addEventListener('change', ({ target }) => {
     const id = target.closest('[data-week]').dataset.week;
     const week = shoppingWeek(id, true);
     const items = new Set(week.items);
-    if (target.checked) items.add(target.dataset.shoppingItem);
-    else items.delete(target.dataset.shoppingItem);
+    const itemId = target.dataset.shoppingItem;
+    if (target.checked) items.add(itemId);
+    else items.delete(itemId);
     week.items = [...items];
     removeEmptyShoppingWeek(week);
-    $('#shopping-remaining').textContent = `${view.querySelectorAll('[data-shopping-item]:not(:checked)').length} voci da acquistare`;
+    const group = target.closest('[data-shopping-group]');
+    const siblings = [...group.querySelectorAll('[data-shopping-item]')];
+    const index = siblings.indexOf(target);
+    const next = siblings[index + 1] ?? siblings[index - 1];
+    const form = $('#shopping-resolution');
+    const fields = form ? new FormData(form) : null;
+    for (const details of view.querySelectorAll('[data-shopping-group]')) shoppingGroupState.set(details.dataset.shoppingGroup, details.open);
     persist();
+    render();
+    const editor = $('#shopping-resolution');
+    if (fields && editor) for (const [name, value] of fields) editor.elements.namedItem(name).value = value;
+    const selector = target.checked ? next?.dataset.shoppingItem : itemId;
+    const checkbox = selector ? view.querySelector(`[data-shopping-group][open] [data-shopping-item="${CSS.escape(selector)}"]`) : null;
+    (checkbox ?? view.querySelector(`[data-shopping-group="${CSS.escape(group.dataset.shoppingGroup)}"] > summary`) ??
+      $('#shopping-remaining'))?.focus({ preventScroll: true });
     return;
   }
   if (['import-date', 'import-mode'].includes(target.name) && fileImport?.type === 'meal-plan' && fileImport.data && target.value) {
@@ -3060,6 +3092,9 @@ function repositionOverlays() {
 
 view.addEventListener('toggle', event => {
   if (event.target.matches('.action-menu[open]')) positionMenu(event.target);
+  if (event.target.isConnected && event.target.matches('[data-shopping-group]')) {
+    shoppingGroupState.set(event.target.dataset.shoppingGroup, event.target.open);
+  }
 }, true);
 view.addEventListener('invalid', event => {
   const food = event.target.closest('#plan-meal-form .entry > details, #meal-editor .entry > details');

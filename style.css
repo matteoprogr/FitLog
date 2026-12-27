@@ -131,7 +131,11 @@ textarea { resize: vertical; }
 .copy-day fieldset { margin: 0; padding: .65rem; border: 1px solid var(--line); border-radius: .65rem; }
 .copy-day .weekday-picker { gap: .45rem .9rem; }
 .shopping-items { list-style: none; padding: 0; }
-.shopping-item { grid-template-columns: auto 1fr; align-items: center; gap: .75rem; min-height: 2.75rem; padding: .45rem 0; cursor: pointer; }
+.shopping-category > summary { padding-block: .45rem; font-weight: 650; }
+.shopping-category > summary small { font-weight: normal; }
+.shopping-row { display: grid; grid-template-columns: minmax(0, 1fr) 2.75rem; align-items: start; gap: .45rem; }
+.shopping-item { grid-template-columns: auto minmax(0, 1fr) clamp(4rem, 28%, 8rem); align-items: start; gap: .45rem; min-height: 2.75rem; padding: .55rem 0; cursor: pointer; }
+.shopping-quantity { text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .shopping-detail { display: block; overflow-wrap: anywhere; }
 .shopping-item span { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .shopping-item input:checked + span strong { text-decoration: line-through; }

@@ -237,6 +237,8 @@ textarea { resize: vertical; }
 .pagination button:disabled { opacity: .45; cursor: default; }
 .pagination svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .chart-values { display: flex; gap: .5rem 1rem; flex-wrap: wrap; padding: 0; list-style: none; }
+.cardio-record-list { display: grid; grid-template-columns: minmax(0, 1fr); }
+#gps-settings { scroll-margin-block-start: 1rem; }
 dialog { max-width: min(calc(100% - 2rem), 29rem); max-height: calc(100vh - 2rem); max-height: calc(var(--viewport-height, 100dvh) - 2rem); width: 100%; border: 1px solid var(--line); background: var(--white); color: var(--ink); border-radius: 1.25rem; padding: 1.35rem; overflow-y: auto; overflow-wrap: anywhere; }
 dialog::backdrop { background: #122f29a8; }
 dialog > * + * { margin-top: .75rem; }

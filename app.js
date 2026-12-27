@@ -1,4 +1,4 @@
-import { homeCards, initialState, migrateSupersets, navigationSections, openStorage, validateBackup } from './storage.js';
+import { defaultCardioCategories, homeCards, initialState, migrateSupersets, navigationSections, openStorage, validateBackup } from './storage.js';
 import { clock, elapsed, setupTimer } from './timer.js';
 import { clearMealPlanFrom, mealPlanMode, mealsForDate, plannedVersion, removeDailyMeal, setDailyOverride, setDailySkip, setPlannedVersion, setRecurringMeal, weekday } from './meal-plan.js';
 import { DAYS, SET_KINDS, WORKOUT_TYPES, customMealPlanExample, importFormats, parseImport, workoutProgramExample } from './imports.js';
@@ -142,13 +142,15 @@ const visibleRpe = new WeakMap();
 const expandedHistories = new Set();
 const android = window.FitLogAndroid;
 let cardioSaving = false;
-let cardioActivity = 'Corsa';
+let cardioActivity = 'run';
+let cardioManager = false;
+let cardioCategoryEdit = '';
 const cardioState = () => android ? JSON.parse(android.gpsState()) : {};
 const apkLink = '<a class="button" href="./downloads/FitLog.apk" download>Scarica APK Android</a>';
 let planEditor = null;
 let mealEdit = '';
 let foodEdit = '';
-let progress = { type: '', period: 'session', metric: 'duration', exercise: '' };
+let progress = { type: '', period: 'session', metric: 'duration', exercise: '', cardio: '', exerciseCardio: 'distance' };
 const graphFilters = {
   weight: { mode: 'month', custom: customRange() },
   macros: { mode: 'month', custom: customRange() },
@@ -210,6 +212,28 @@ function historyHeading(title, key, count) {
   return `<h2 class="history-heading"><button class="disclosure-toggle" type="button" data-action="toggle-history" data-key="${key}" aria-expanded="${expanded}">${title} (${count})</button></h2>`;
 }
 
+const cardioCategoryFor = (gps, name) => state.cardioCategories.find(row => row.id ===
+  (gps.categoryId ?? defaultCardioCategories().find(category => category.name === name)?.id));
+const cardioEligible = gps => gps.recordPolicy === 'include' || (!gps.partial && gps.recordPolicy !== 'exclude');
+const cardioCategoryOptions = (current = '', includeArchived = false) => Object.fromEntries(state.cardioCategories
+  .filter(row => includeArchived || !row.archived || row.id === current)
+  .map(row => [row.id, row.name + (row.archived ? ' (archiviata)' : '')]));
+const cardioMeasures = { pace: 'Passo (min/km)', speed: 'Velocità (km/h)' };
+const cardioRecordChoices = { include: 'Includi nei record', exclude: 'Escludi dai record' };
+
+function cardioCategoriesCard() {
+  const edited = state.cardioCategories.find(row => row.id === cardioCategoryEdit);
+  return `<section class="card" id="cardio-categories"><div class="row"><h2>Categorie cardio</h2>${button('Chiudi', 'close-cardio-categories')}</div>
+    ${state.cardioCategories.map(row => `<div class="entry card-menu-heading"><span><strong>${esc(row.name)}</strong> · ${cardioMeasures[row.measure]}${row.archived ? ' · Archiviata' : ''}</span>
+      ${actionMenu(row.name, button('Modifica', 'edit-cardio-category', row.id),
+        button(row.archived ? 'Riattiva' : 'Archivia', 'toggle-cardio-category', row.id))}</div>`).join('')}
+    <form class="stack" id="cardio-category-form"><h3>${edited ? 'Modifica categoria' : 'Nuova categoria cardio'}</h3>
+      ${required(field('Nome', 'name', edited?.name ?? '', 'maxlength="50"'))}
+      <label>Misura preferita <select name="measure">${options(cardioMeasures, edited?.measure ?? 'pace')}</select></label>
+      <div class="actions"><button type="submit">Salva categoria</button>${edited ? button('Annulla', 'edit-cardio-category') : ''}</div>
+    </form></section>`;
+}
+
 function cardioStats(gps) {
   const km = gps.meters / 1000;
   const pace = km > 0 ? clock(Math.round(gps.seconds / km)) + ' min/km' : '—';
@@ -217,7 +241,10 @@ function cardioStats(gps) {
   const current = gps.status === 'running' ? `<div><small>Velocità attuale</small><strong>${fmt.format(gps.speed || 0)} km/h</strong></div><div><small>Passo attuale</small><strong>${gps.speed > 0 ? clock(Math.round(3600 / gps.speed)) + ' min/km' : '—'}</strong></div>` : '';
   const bestSeconds = gps.splits.reduce((best, seconds) => seconds > 0 ? Math.min(best, seconds) : best, Infinity);
   const best = Number.isFinite(bestSeconds) ? `<div class="cardio-best"><span>Chilometro più veloce:</span><strong>${clock(Math.round(bestSeconds))} min/km</strong><strong>${fmt.format(3600 / bestSeconds)} km/h</strong></div>` : '';
-  return `<div class="cardio-stats"><div><small>Distanza</small><strong>${fmt.format(km)} km</strong></div><div><small>Tempo attivo</small><strong>${clock(Math.floor(gps.seconds))}</strong></div><div><small>Passo medio</small><strong>${pace}</strong></div><div><small>Velocità media</small><strong>${speed}</strong></div>${current}</div>${best}${gps.partial ? '<p class="muted">Rilevazione parziale: il segnale GPS è stato interrotto o impreciso.</p>' : ''}`;
+  const completeSplits = gps.splits.filter(seconds => seconds > 0);
+  const variation = completeSplits.length > 1 ? `<p><small>Scarto tra il km più rapido e quello più lento · ${clock(Math.round(completeSplits.reduce((max, seconds) => Math.max(max, seconds), 0) - bestSeconds))}</small></p>` : '';
+  const peak = gps.peakSpeed > 0 ? `<div><small>Velocità di punta</small><strong>${fmt.format(gps.peakSpeed)} km/h</strong></div>` : '';
+  return `<div class="cardio-stats"><div><small>Distanza</small><strong>${fmt.format(km)} km</strong></div><div><small>Tempo attivo</small><strong>${clock(Math.floor(gps.seconds))}</strong></div><div><small>Passo medio</small><strong>${pace}</strong></div><div><small>Velocità media</small><strong>${speed}</strong></div>${peak}${current}</div>${best}${variation}${gps.partial ? '<p class="muted">Rilevazione parziale: il segnale GPS è stato interrotto o impreciso.</p>' : ''}`;
 }
 
 function splitChart(splits, mode, measure) {
@@ -252,7 +279,7 @@ function cardioSplits(gps, activity) {
   const remainder = gps.meters / 1000 - gps.splits.length;
   if (remainder > .001) splits.push({ label: `Ultimi ${fmt.format(remainder)} km`, km: remainder, seconds: Math.max(0, gps.seconds - gps.splitSeconds), partial: true });
   if (!splits.length) return '';
-  const measure = activity === 'Bicicletta' ? 'speed' : 'pace';
+  const measure = cardioCategoryFor(gps, activity)?.measure ?? 'pace';
   return `<details data-split-chart="${esc(JSON.stringify(splits))}"><summary>Tempi per chilometro</summary>
     <div class="fields"><label>Grafico <select data-split-mode>${options({ bars: 'Barre', line: 'Linea' }, 'bars')}</select></label>
       <label>Misura <select data-split-measure>${options({ pace: 'Passo', speed: 'Velocità' }, measure)}</select></label></div>
@@ -263,11 +290,17 @@ function cardioSplits(gps, activity) {
 function cardioCard(gps = cardioState(), open = $('#cardio-card')?.open) {
   const status = gps.status || 'idle';
   const statusLabel = { running: 'In registrazione', paused: 'In pausa', finished: 'Da salvare' }[status];
-  const content = !android ? `<p>Traccia corsa, camminata e bicicletta anche a schermo spento con l’app Android.</p>${apkLink}` :
-    status === 'idle' ? `<div class="cardio-start"><label>Attività <select id="cardio-activity">${options(choices(['Corsa', 'Camminata', 'Bicicletta']), cardioActivity)}</select></label>${button('Avvia GPS', 'gps-start', '', '')}</div>` :
-    `<p id="cardio-signal" role="status">${esc(gps.signal)}</p><div id="cardio-live">${cardioStats(gps)}</div>${status === 'finished' ? cardioSplits(gps, gps.activity) : ''}<div class="actions">${status === 'running' ? button('Pausa', 'gps-pause') : status === 'paused' ? button('Riprendi', 'gps-resume', '', '') : ''}${status === 'finished' ? button('Salva allenamento', 'gps-save', '', '') + button('Scarta', 'gps-clear', '', 'danger') : button('Termina', 'gps-finish', '', '')}</div>`;
+  const choices = cardioCategoryOptions();
+  const content = !android ? `<p>Traccia le attività all’aperto con l’app Android.</p>${apkLink}` :
+    status === 'idle' ? Object.keys(choices).length ?
+      `<div class="cardio-start"><label>Attività <select id="cardio-activity">${options(choices, cardioActivity)}</select></label>${button('Avvia GPS', 'gps-start', '', '')}</div>` :
+      empty('Crea o riattiva una categoria cardio per iniziare.') :
+    `<p id="cardio-signal" role="status">${esc(gps.signal)}</p><div id="cardio-live">${cardioStats(gps)}</div>${status === 'finished' ? cardioSplits(gps, gps.activity) : ''}
+    ${status === 'finished' && gps.partial ? `<label>Sessione parziale nei record <select id="gps-record-policy">${options({ '': 'Scegli un’opzione', ...cardioRecordChoices }, '')}</select></label>` : ''}
+    <div class="actions">${status === 'running' ? button('Pausa', 'gps-pause') : status === 'paused' ? button('Riprendi', 'gps-resume', '', '') : ''}${status === 'finished' ? button('Salva allenamento', 'gps-save', '', '') + button('Scarta', 'gps-clear', '', 'danger') : button('Termina', 'gps-finish', '', '')}</div>`;
   return `<details class="card" id="cardio-card" data-status="${esc(status)}" ${(open ?? status !== 'idle') ? 'open' : ''}>
-    <summary class="card-disclosure-title">Cardio GPS${statusLabel ? ` <small>· ${esc(gps.activity)} · ${statusLabel}</small>` : ''}</summary>${content}</details>`;
+    <summary class="card-disclosure-title">Cardio GPS${statusLabel ? ` <small>· ${esc(gps.activity)} · ${statusLabel}</small>` : ''}</summary>${content}
+    <div class="card-menu-heading"><span>Categorie cardio</span>${actionMenu('Cardio GPS', button('Gestisci categorie cardio', 'open-cardio-categories'))}</div></details>`;
 }
 
 function updateCardio() {
@@ -449,6 +482,7 @@ function workouts() {
   const recent = [...state.workouts].sort(byNewest).filter(item => !historyType || item.type === historyType);
   return `${intro('Allenamenti')}<div class="stack">
     ${cardioCard()}
+    ${cardioManager ? cardioCategoriesCard() : ''}
     <section class="card"><div class="row"><h2>Sessione</h2><div class="actions">
     ${state.draft ? button('Riprendi', 'resume', '', '') : button('Avvia ora', 'start', '', '') + button('Registra a posteriori', 'past')}</div></div>
     ${state.draft ? `<p>${esc(state.draft.name || 'Allenamento in corso')} · ${clock(elapsed(state.draft))}</p>` : ''}</section>
@@ -528,6 +562,7 @@ function workoutOverview(item, kind) {
       ${actionMenu('sessione',
         ...(active ? [button('Salva allenamento', 'save-active-preview')] : []),
         button('Modifica', 'edit-session-preview'),
+        ...(saved && item.gps ? [button('Categoria e record GPS', 'open-gps-settings')] : []),
         button('Indietro', 'leave-workout'),
         ...(active ? [button('Scarta bozza', 'discard', '', 'danger')] : []))}</div>
       <dl class="session-summary">${details.map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
@@ -536,7 +571,13 @@ function workoutOverview(item, kind) {
         ${button(item.started === null ? 'Riprendi cronometro' : 'Pausa cronometro', 'preview-clock')}</div>` : ''}
       ${past || active || saved ? '' : button('Inizia allenamento', 'begin-preview-workout', '', '')}
     </section>
-    ${item.gps ? `<section class="card"><h2>Dettagli GPS</h2>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}</section>` : ''}
+    ${item.gps ? `<section class="card"><h2>Dettagli GPS</h2>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}
+      <details id="gps-settings"><summary>Categoria e record GPS</summary>
+      ${item.gps.partial ? `<p>Record personali · ${cardioRecordChoices[item.gps.recordPolicy] ?? 'Da valutare'}</p>` : ''}
+      <form class="fields" id="gps-settings-form"><label>Categoria <select name="category">${options(
+        { '': 'Senza categoria', ...cardioCategoryOptions(cardioCategoryFor(item.gps, item.name)?.id) }, cardioCategoryFor(item.gps, item.name)?.id ?? '')}</select></label>
+      ${item.gps.partial ? `<label>Record personali <select name="recordPolicy">${options({ pending: 'Da valutare', ...cardioRecordChoices }, item.gps.recordPolicy ?? 'pending')}</select></label>` : ''}
+      <button type="submit">Salva impostazioni GPS</button></form></details></section>` : ''}
     ${workoutExerciseBlocks(item, (exercise, paired) => {
       const sets = saved ? completed(exercise) : exercise.sets;
       const columns = exercise.metric === 'load' ? [['load', 'kg'], ['reps', 'Ripetizioni']] :
@@ -1285,6 +1326,70 @@ const progressMetrics = {
   distance: ['Distanza', 'km', distance]
 };
 
+function bestCardioWindow(splits, km) {
+  let best = Infinity, sum = 0, missing = 0;
+  for (const [index, time] of splits.entries()) {
+    sum += time;
+    if (time <= 0) missing++;
+    if (index >= km) {
+      const previous = splits[index - km];
+      sum -= previous;
+      if (previous <= 0) missing--;
+    }
+    if (index >= km - 1 && !missing) best = Math.min(sum, best);
+  }
+  return Number.isFinite(best) ? best : null;
+}
+
+function cardioRecords(rows) {
+  const pace = seconds => `${clock(Math.round(seconds))} min/km`;
+  const rules = [
+    { label: 'Distanza più lunga', value: gps => gps.meters / 1000, format: value => `${fmt.format(value)} km` },
+    { label: 'Chilometro più rapido', value: gps => bestCardioWindow(gps.splits, 1), format: pace, lower: true },
+    { label: 'Miglior passo medio (almeno 5 km)', value: gps => gps.meters >= 5000 && gps.seconds > 0 ? gps.seconds / (gps.meters / 1000) : null, format: pace, lower: true },
+    { label: 'Migliori 5 km consecutivi', value: gps => bestCardioWindow(gps.splits, 5), format: clock, lower: true },
+    { label: 'Migliori 10 km consecutivi', value: gps => bestCardioWindow(gps.splits, 10), format: clock, lower: true },
+    { label: 'Velocità di punta', value: gps => gps.peakSpeed, format: value => `${fmt.format(value)} km/h` }
+  ];
+  return rules.flatMap(rule => {
+    let best;
+    for (const row of rows) {
+      const value = rule.value(row.gps);
+      if (value > 0 && (!best || (rule.lower ? value < best.value : value > best.value))) best = { row, value };
+    }
+    return best ? [{ label: rule.label, value: rule.format(best.value), row: best.row, raw: best.value }] : [];
+  });
+}
+
+function cardioProgress(rows, range) {
+  const totalKm = rows.reduce((sum, row) => sum + row.gps.meters / 1000, 0);
+  const totalTime = rows.reduce((sum, row) => sum + row.gps.seconds, 0);
+  const categories = new Map();
+  for (const row of rows) {
+    if (!cardioEligible(row.gps)) continue;
+    const category = cardioCategoryFor(row.gps, row.name);
+    const key = category?.id ?? '';
+    if (!categories.has(key)) categories.set(key, { name: category?.name ?? 'Senza categoria', rows: [] });
+    categories.get(key).rows.push(row);
+  }
+  const records = [...categories.values()].map(category => {
+    const best = cardioRecords(category.rows);
+    return best.length ? `<details class="entry" ${categories.size === 1 ? 'open' : ''}><summary>${esc(category.name)}</summary>
+      <ul class="chart-values cardio-record-list">${best.map(({ label, value, row, raw }) =>
+        `<li><div class="card-menu-heading"><span><strong>${label}</strong> · ${value}${label === 'Chilometro più rapido' ? ` · ${fmt.format(3600 / raw)} km/h` : ''}</span>
+          ${actionMenu(label, button('Dettagli', 'edit-workout', row.id))}</div>
+          <small>${dateLabel(row.date)} · ${esc(row.name)}${row.gps.partial ? ' · GPS parziale' : ''}</small>
+          </li>`).join('')}</ul></details>` : '';
+  }).join('');
+  const points = rows.filter(row => row.gps.meters > 0 && row.gps.seconds > 0)
+    .map(row => ({ date: row.date, name: row.name, partial: row.gps.partial, value: row.gps.seconds / (row.gps.meters / 1000) / 60 }));
+  return `<section class="card"><h2>Passo e velocità GPS</h2>
+    <label>Categoria cardio <select data-progress="cardio">${options({ '': 'Tutte', ...cardioCategoryOptions('', true), uncategorized: 'Senza categoria' }, progress.cardio)}</select></label>
+    ${rows.length ? `<ul class="chart-values"><li>Sessioni <strong>${rows.length}</strong></li><li>Distanza totale <strong>${fmt.format(totalKm)} km</strong></li><li>Tempo attivo <strong>${clock(Math.round(totalTime))}</strong></li></ul>` : ''}
+    ${chart('cardio-pace', [{ name: 'Passo e velocità media', points }], 'min/km', range, { bySession: true, secondaryUnit: 'km/h', paceSpeedScale: true })}
+    <h3>Record del periodo</h3>${records || empty('Nessuna prestazione ammessa ai record nel periodo scelto.')}</section>`;
+}
+
 function charts() {
   const range = graphRange(graphFilters.training);
   const rows = [...state.workouts].sort((a, b) => a.date.localeCompare(b.date));
@@ -1314,22 +1419,34 @@ function charts() {
   const exerciseKey = item => JSON.stringify([item.name.trim().toLowerCase(), item.metric]);
   const exercises = new Map();
   matchingType.flatMap(row => row.exercises).forEach(item => exercises.set(exerciseKey(item), `${item.name} · ${metrics[item.metric]}`));
+  const distanceExercise = JSON.parse(progress.exercise || '[]')[1] === 'distance';
+  const filteredCardio = row => !progress.cardio ||
+    (cardioCategoryFor(row.gps, row.name)?.id ?? 'uncategorized') === progress.cardio;
+  const byPace = distanceExercise && progress.exerciseCardio === 'pace';
+  const better = byPace ? (candidate, best) => !best || candidate.value < best.value : betterRecord;
   const records = matchingType.flatMap(row => row.exercises.filter(item => exerciseKey(item) === progress.exercise)
     .flatMap(item => completed(item).flatMap(set => {
       const key = { load: 'load', reps: 'reps', time: 'seconds', distance: 'distance' }[item.metric];
       if (set[key] === '') return [];
+      const partial = row.gps?.partial ?? false;
+      const eligible = !row.gps || cardioEligible(row.gps);
+      if (distanceExercise && progress.exerciseCardio !== 'distance') {
+        if (!(set.distance > 0 && set.seconds > 0)) return [];
+        return [{ date: row.date, value: byPace ? set.seconds / set.distance / 60 : set.distance * 3600 / set.seconds,
+          unit: byPace ? 'min/km' : 'km/h', note: setSummary(set, item.metric), partial, eligible }];
+      }
       const unit = { load: 'kg', reps: 'rip.', time: 's', distance: 'km' }[item.metric];
-      return [{ date: row.date, value: set[key], repetitions: item.metric === 'load' ? Number(set.reps) : 0, unit, note: setSummary(set, item.metric) }];
+      return [{ date: row.date, value: set[key], repetitions: item.metric === 'load' ? Number(set.reps) : 0, unit, note: setSummary(set, item.metric), partial, eligible }];
     })));
   const bestByDay = new Map();
   for (const record of records) {
     if (!inRange(record.date, range)) continue;
-    if (betterRecord(record, bestByDay.get(record.date))) bestByDay.set(record.date, record);
+    if (better(record, bestByDay.get(record.date))) bestByDay.set(record.date, record);
   }
-  const record = records.reduce((best, item) => betterRecord(item, best) ? item : best, null);
-  const cardio = selected.filter(row => row.gps?.meters > 0 && row.gps.seconds > 0)
-    .map(row => ({ date: row.date, name: row.name, partial: row.gps.partial, value: row.gps.seconds / (row.gps.meters / 1000) / 60 }));
-  const gpsSeries = [{ name: 'Passo e velocità media', points: cardio }];
+  const record = records.reduce((best, item) => item.eligible && better(item, best) ? item : best, null);
+  const cardio = selected.filter(row => row.gps && filteredCardio(row));
+  const exerciseValue = distanceExercise && progress.exerciseCardio !== 'distance' && record ?
+    ` · ${byPace ? clock(Math.round(record.value * 60)) : fmt.format(record.value)} ${record.unit}` : '';
   return `${intro('Progressi')}<div class="stack"><section class="card">${periodControls('training')}</section>
     <section class="card"><h2>Andamento degli allenamenti</h2>
     <div class="fields"><label>Tipologia <select data-progress="type">${options({ '': 'Tutte', ...choices(types) }, progress.type)}</select></label>
@@ -1337,13 +1454,14 @@ function charts() {
     <label>Misura <select data-progress="metric">${options(Object.fromEntries(Object.entries(progressMetrics).map(([key, [label]]) => [key, label])), progress.metric)}</select></label></div>
     ${totals.length ? `<ul class="chart-values" aria-label="Totali degli allenamenti filtrati">${totals.join('')}</ul>` : ''}
     ${chart('training', [{ name: progressMetrics[progress.metric][0], points: series }], unit, range, { bySession, integerTicks: true })}</section>
-    <section class="card"><h2>Passo e velocità GPS</h2>
-      ${chart('cardio-pace', gpsSeries, 'min/km', range, { bySession: true, secondaryUnit: 'km/h', paceSpeedScale: true })}</section>
+    ${cardioProgress(cardio, range)}
     <section class="card"><h2>Progressi per esercizio</h2>
     <label>Esercizio <select data-progress="exercise">${options({ '': 'Scegli esercizio', ...Object.fromEntries(exercises) }, progress.exercise)}</select></label>
-    ${record ? `<p><strong>Record personale nello storico</strong> · ${esc(record.note)} · ${dateLabel(record.date)}</p>
-    ${chart('exercise', [{ name: 'Miglior serie del giorno', points: [...bestByDay.values()] }], record.unit, range, { integerTicks: true })}` :
-    empty(progress.exercise ? 'Nessuna serie per questo esercizio nel periodo scelto.' : 'Seleziona un esercizio con serie registrate.')}</section></div>`;
+    ${distanceExercise ? `<label>Misura cardio <select data-progress="exerciseCardio">${options({ distance: 'Distanza', ...cardioMeasures }, progress.exerciseCardio)}</select></label>` : ''}
+    ${record ? `<p><strong>Record personale nello storico</strong>${exerciseValue} · ${esc(record.note)} · ${dateLabel(record.date)}${record.partial ? ' · GPS parziale' : ''}</p>` : ''}
+    ${records.length ? chart('exercise', [{ name: 'Miglior serie del giorno', points: [...bestByDay.values()] }], records[0].unit, range,
+      { integerTicks: !distanceExercise || progress.exerciseCardio === 'distance', ...(byPace ? { paceSpeedScale: true, secondaryUnit: 'km/h' } : {}) }) :
+      empty(progress.exercise ? 'Nessuna serie disponibile per questo esercizio e questa misura.' : 'Seleziona un esercizio con serie registrate.')}</section></div>`;
 }
 
 function upcomingAppointments() {
@@ -1669,6 +1787,7 @@ const infoSections = [
     ['Lista della spesa', 'Seleziona una qualsiasi data della settimana. FitLog usa il piano valido per ciascun giorno, comprese le modifiche occasionali, ed esclude i pasti saltati o rimossi. Le quantità compatibili dello stesso alimento si sommano. Per esempio, 40 g e 60 g di avena diventano 100 g. Le quantità sono allineate a destra. Tocca la freccia di una categoria per aprirla o chiuderla. Le voci spuntate passano in Già acquistati, in fondo alla lista. Apri il gruppo e togli la spunta per ripristinare una voce. Le spunte sono salvate per settimana.', 'In Quantità da verificare trovi gli alimenti con porzioni incerte e le descrizioni dei pasti privi di dettagli. Nel menu ⋯ usa Specifica nome e quantità per risolvere tutte le occorrenze della stessa voce da questa settimana in poi. Se inserisci 200 g per due occorrenze di verdure a piacere, la lista avrà 400 g. Puoi correggere la risoluzione, riportarla da verificare o eliminare una singola occorrenza per la settimana.', 'Usa Aggiungi voce per prodotti extra. I nuovi campi partono da 1 pz. Scegli Una tantum o Ricorrente ogni settimana. Le voci ricorrenti compaiono anche nelle settimane successive, con spunte indipendenti. Dal menu puoi correggerle o interromperle dalla settimana selezionata.']],
   ['progressi', 'Progressi', 'Esplora durata, volume e record degli allenamenti.',
     ['Passo e velocità GPS', 'Ogni sessione appare come un singolo punto. Leggi il passo medio in min/km sull’asse sinistro e la velocità media in km/h sull’asse destro. Toccando il punto vedi entrambi i valori e l’eventuale indicazione di rilevazione parziale.'],
+    ['Categorie e record cardio', 'In Cardio GPS apri il menu ⋯ e scegli Gestisci categorie cardio per creare, rinominare o archiviare una categoria. Dal filtro Categoria cardio in Progressi puoi consultare i totali e i record del periodo per attività.', 'Le sessioni GPS parziali restano nello storico. Al salvataggio scegli se includerle nei record. Puoi cambiare scelta o categoria dal menu ⋯ nei Dettagli della sessione, alla voce Categoria e record GPS.', 'I migliori 5 e 10 km usano intertempi chilometrici consecutivi. La velocità di punta viene rilevata sulle nuove sessioni quando il GPS fornisce campioni sufficienti, usando un valore sostenuto per almeno tre secondi. In Progressi per esercizio puoi scegliere distanza, passo o velocità per gli esercizi a distanza.'],
     ['Filtri e lettura dei grafici', 'Scegli il periodo corrente della settimana, del mese, dell’anno o un intervallo personalizzato. Filtra per tipologia di allenamento. Il raggruppamento iniziale è per sessione; puoi scegliere anche settimana e mese. I valori sulle tacche verticali sono interi, mentre l’etichetta del punto e Dati del grafico mantengono i decimali quando presenti.'],
     ['Misure dell’allenamento', 'Durata indica il tempo delle sessioni. Volume con carico somma kg × ripetizioni delle serie registrate. Per esempio, 50 kg × 8 ripetizioni contribuiscono 400 kg × rip. Ripetizioni a corpo libero conta quelle degli esercizi a ripetizioni o senza carico; tempo degli esercizi somma la durata delle serie a tempo e distanza. Distanza somma i km, mentre Giri di circuito somma i giri inseriti.', 'Per un circuito configurato come Un giro da ripetere, le misure del giro vengono moltiplicate per il numero di giri. Per esempio, 3 giri con 10 piegamenti e 15 squat producono 75 ripetizioni.'],
     ['Record personale', 'Seleziona un esercizio. Il record considera tutto lo storico della misura selezionata e il filtro per tipologia. Per gli esercizi con carico vince il peso maggiore; a parità di kg vince il numero maggiore di ripetizioni. Per esempio, 8 kg × 8 ripetizioni supera 8 kg × 6. Per il corpo libero, gli esercizi a tempo e quelli a distanza conta rispettivamente il massimo di ripetizioni, durata o km.', 'Il grafico della migliore serie giornaliera usa lo stesso criterio e mostra le giornate del periodo selezionato.']],
@@ -2102,20 +2221,30 @@ view.addEventListener('click', async event => {
     if (!writable) return notify('Archiviazione locale non disponibile.');
     if (action === 'gps-clear' && !await confirmAction(trigger, 'Scartare il tracciamento?', 'Scarta', 'La sessione GPS sarà eliminata.')) return;
     if (action !== 'gps-save') {
-      android.gpsCommand(action.slice(4), cardioActivity, day());
+      const selected = $('#cardio-activity')?.value;
+      const category = state.cardioCategories.find(row => row.id === selected && !row.archived);
+      if (action === 'gps-start' && !category) return notify('Scegli una categoria cardio attiva.');
+      android.gpsCommand(action.slice(4), category?.name ?? '', day(), category?.id ?? '');
       return;
     }
     if (cardioSaving) return;
     const gps = cardioState();
     if (gps.status !== 'finished') return;
+    const recordPolicy = $('#gps-record-policy')?.value;
+    if (gps.partial && !Object.hasOwn(cardioRecordChoices, recordPolicy)) {
+      $('#gps-record-policy')?.focus();
+      return notify('Scegli se includere questa sessione parziale nei record.');
+    }
     cardioSaving = true;
     const item = { ...baseWorkout(), id: gps.id, date: gps.date, name: gps.activity, type: 'Cardio', elapsed: gps.seconds,
-      gps: { meters: gps.meters, seconds: gps.seconds, splits: gps.splits, splitSeconds: gps.splitSeconds, partial: gps.partial },
+      gps: { meters: gps.meters, seconds: gps.seconds, splits: gps.splits, splitSeconds: gps.splitSeconds, partial: gps.partial,
+        ...(gps.categoryId ? { categoryId: gps.categoryId } : {}), ...(gps.peakSpeed > 0 ? { peakSpeed: gps.peakSpeed } : {}),
+        ...(gps.partial ? { recordPolicy } : {}) },
       exercises: [{ id: id(), name: gps.activity, group: '', rest: 0, metric: 'distance', sets: [{ ...baseSet(), distance: gps.meters / 1000, seconds: gps.seconds }] }] };
     if (!state.workouts.some(row => row.id === item.id)) state.workouts.push(item);
     try {
       await persist();
-      android.gpsCommand('clear', '', '');
+      android.gpsCommand('clear', '', '', '');
       expandedHistories.add('workout');
       historyType = '';
       historyPages.workout = 0;
@@ -2151,6 +2280,31 @@ view.addEventListener('click', async event => {
   const template = state.routines.find(row => row.id === key);
   const item = activeWorkout();
   switch (action) {
+    case 'open-cardio-categories':
+      cardioManager = true;
+      render();
+      return $('#cardio-categories')?.scrollIntoView({ block: 'nearest' });
+    case 'close-cardio-categories':
+      cardioManager = false;
+      cardioCategoryEdit = '';
+      return render();
+    case 'edit-cardio-category':
+      cardioCategoryEdit = key;
+      render();
+      return $('#cardio-category-form [name=name]')?.focus();
+    case 'toggle-cardio-category': {
+      const row = state.cardioCategories.find(item => item.id === key);
+      if (!row) return;
+      row.archived = !row.archived;
+      return saveAndRender(row.archived ? 'Categoria archiviata.' : 'Categoria riattivata.');
+    }
+    case 'open-gps-settings': {
+      const panel = $('#gps-settings');
+      if (!panel) return;
+      panel.open = true;
+      panel.querySelector('summary')?.focus({ preventScroll: true });
+      return panel.scrollIntoView({ block: 'start' });
+    }
     case 'appointment-picker':
       return openAppointmentPicker();
     case 'open-today-program':
@@ -2238,6 +2392,9 @@ view.addEventListener('click', async event => {
       if (!sessionPreview) return;
       if (sessionPreview.kind === 'saved' && state.draft?.id === sessionPreview.item.id) return notify('Riprendi la bozza per modificare questa sessione.');
       sessionPreview.edit = structuredClone(sessionPreview.item);
+      if (sessionPreview.edit.gps && sessionPreview.edit.gps.categoryId === undefined) {
+        sessionPreview.edit.gps.categoryId = cardioCategoryFor(sessionPreview.edit.gps, sessionPreview.edit.name)?.id ?? '';
+      }
       expandedExercises.clear();
       workoutEditor = 'preview-edit';
       return renderWorkoutPage();
@@ -2268,9 +2425,7 @@ view.addEventListener('click', async event => {
     case 'duplicate': return saved && showWorkoutOverview(draftFrom(saved), 'planned');
     case 'edit-workout':
       if (!saved) return;
-      sessionPreview = { item: saved, kind: 'saved' };
-      workoutEditor = 'preview';
-      return renderWorkoutPage();
+      return showWorkoutOverview(saved, 'saved');
     case 'edit-routine':
       if (!template) return;
       sessionPreview = { item: template, kind: 'routine' };
@@ -2725,6 +2880,7 @@ view.addEventListener('change', ({ target }) => {
     progress[target.dataset.progress] = target.value;
     if (target.dataset.progress === 'type') progress.exercise = '';
     render();
+    view.querySelector(`[data-progress="${target.dataset.progress}"]`)?.focus({ preventScroll: true });
   }
   if (target.dataset.graphPeriod) {
     const key = target.dataset.graphPeriod;
@@ -2774,6 +2930,29 @@ view.addEventListener('submit', async event => {
     appointmentEdit = '';
     saveAndRender('Appuntamento salvato.');
     return checkReminders();
+  }
+  if (form.id === 'cardio-category-form') {
+    const name = clean(value('name'));
+    const measure = value('measure');
+    if (!name || !Object.hasOwn(cardioMeasures, measure)) return notify('Inserisci il nome e la misura della categoria.');
+    if (state.cardioCategories.some(row => row.id !== cardioCategoryEdit && normalizeName(row.name) === normalizeName(name))) {
+      return notify('Esiste già una categoria con questo nome.');
+    }
+    const edited = state.cardioCategories.find(row => row.id === cardioCategoryEdit);
+    if (edited) Object.assign(edited, { name, measure });
+    else state.cardioCategories.push({ id: id(), name, measure, archived: false });
+    cardioCategoryEdit = '';
+    return saveAndRender('Categoria cardio salvata.');
+  }
+  if (form.id === 'gps-settings-form') {
+    const item = sessionPreview?.kind === 'saved' ? sessionPreview.item : null;
+    if (!item?.gps || !state.workouts.includes(item)) return;
+    const categoryId = value('category');
+    if (categoryId && !state.cardioCategories.some(row => row.id === categoryId)) return;
+    item.gps.categoryId = categoryId;
+    const policy = value('recordPolicy');
+    if (item.gps.partial && ['pending', 'include', 'exclude'].includes(policy)) item.gps.recordPolicy = policy;
+    return saveAndRender('Impostazioni GPS salvate.');
   }
   if (form.id === 'interface-settings') {
     const fields = new FormData(form);

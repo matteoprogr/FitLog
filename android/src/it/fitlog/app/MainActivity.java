@@ -78,10 +78,11 @@ public class MainActivity extends Activity {
     }
     private class Bridge {
         @JavascriptInterface public String gpsState() { return GpsService.read(MainActivity.this).toString(); }
-        @JavascriptInterface public void gpsCommand(String action, String activity, String date) {
+        @JavascriptInterface public void gpsCommand(String action, String activity, String date, String categoryId) {
             runOnUiThread(() -> {
                 if (!java.util.Arrays.asList("start", "pause", "resume", "finish", "clear").contains(action)) return;
-                Intent intent = new Intent(MainActivity.this, GpsService.class).setAction(action).putExtra("activity", activity).putExtra("date", date);
+                Intent intent = new Intent(MainActivity.this, GpsService.class).setAction(action).putExtra("activity", activity)
+                    .putExtra("date", date).putExtra("categoryId", categoryId);
                 if (("start".equals(action) || "resume".equals(action)) && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                     pendingGps = intent;
                     requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, 20);

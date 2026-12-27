@@ -2,6 +2,11 @@ import { PORTION_UNITS } from './shopping-list.js';
 
 export const navigationSections = { oggi: 'Oggi', allenamenti: 'Allenamenti', peso: 'Peso', alimentazione: 'Alimentazione', progressi: 'Progressi', agenda: 'Agenda', dati: 'Dati', info: 'Info' };
 export const homeCards = { training: 'Allenamenti salvati', weight: 'Ultima pesata', nutrition: 'Alimentazione di oggi', program: 'Oggi · Allenamento', meals: 'Pasti da confermare', appointments: 'Prossimi appuntamenti', recent: 'Ultimi allenamenti' };
+export const defaultCardioCategories = () => [
+  { id: 'run', name: 'Corsa', measure: 'pace', archived: false },
+  { id: 'walk', name: 'Camminata', measure: 'pace', archived: false },
+  { id: 'bike', name: 'Bicicletta', measure: 'speed', archived: false }
+];
 
 export function migrateSupersets(workout) {
   const groups = new Map();
@@ -27,6 +32,7 @@ export const initialState = () => ({
   version: 1, workouts: [], routines: [], weights: [], foods: [], favorites: [], mealPlan: [], workoutProgram: [], shoppingChecks: [],
   draft: null, timer: null, mealPlanModes: [], mealDayTypes: [], mealDayAssignments: [], appointments: [],
   backupStatus: { lastExport: null, firstChange: null, lastChange: null, snoozeUntil: null, frequency: 'weekly' },
+  cardioCategories: defaultCardioCategories(),
   interfaceSettings: { hiddenSections: [], hiddenCards: [] }
 });
 
@@ -76,7 +82,10 @@ const workout = value => entry(value, item =>
     partner !== row && partner.id === row.supersetPartner && partner.supersetPartner === row.id)) &&
   (item.circuitEntry === undefined || ['total', 'per-round'].includes(item.circuitEntry)) &&
   (item.gps === undefined || (object(item.gps) && ['meters', 'seconds', 'splitSeconds'].every(key => number(item.gps[key])) &&
-    Array.isArray(item.gps.splits) && item.gps.splits.every(number) && typeof item.gps.partial === 'boolean')) &&
+    Array.isArray(item.gps.splits) && item.gps.splits.every(number) && typeof item.gps.partial === 'boolean' &&
+    (item.gps.categoryId === undefined || string(item.gps.categoryId)) &&
+    (item.gps.peakSpeed === undefined || number(item.gps.peakSpeed)) &&
+    (item.gps.recordPolicy === undefined || ['pending', 'include', 'exclude'].includes(item.gps.recordPolicy)))) &&
   (item.programSlot === undefined || string(item.programSlot)));
 const food = value => entry(value, item => string(item.name) && optional(item.kcal, number) &&
   ['protein', 'carbs', 'fat'].every(key => optional(item[key], number)) &&
@@ -124,6 +133,8 @@ export function validateBackup(value) {
       (value.mealPlanModes !== undefined && !list(value.mealPlanModes, item => entry(item, row => date(row.id) && ['weekly', 'custom'].includes(row.mode)))) ||
       (value.mealDayTypes !== undefined && !list(value.mealDayTypes, item => entry(item, row => string(row.name) && Boolean(row.name.trim())))) ||
       (value.mealDayAssignments !== undefined && !list(value.mealDayAssignments, item => entry(item, row => date(row.id) && string(row.dayType)))) ||
+      (value.cardioCategories !== undefined && !list(value.cardioCategories, item => entry(item, row =>
+        string(row.name) && Boolean(row.name.trim()) && ['pace', 'speed'].includes(row.measure) && typeof row.archived === 'boolean'))) ||
       (value.appointments !== undefined && !list(value.appointments, item => entry(item, row =>
         string(row.title) && Boolean(row.title.trim()) && date(row.date) && string(row.time) && /^([01]\d|2[0-3]):[0-5]\d$/.test(row.time) &&
         string(row.place) && string(row.note) &&

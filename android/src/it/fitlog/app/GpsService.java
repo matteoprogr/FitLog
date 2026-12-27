@@ -16,6 +16,7 @@ public class GpsService extends Service implements LocationListener {
     private JSONObject session;
     private long started;
     private double splitSeconds;
+    private final java.util.ArrayDeque<Location> peakSamples = new java.util.ArrayDeque<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         public void run() {
@@ -70,6 +71,7 @@ public class GpsService extends Service implements LocationListener {
     private void updateNotice() { getSystemService(NotificationManager.class).notify(100, notice()); }
     private void listen() {
         previous = null;
+        peakSamples.clear();
         if (!wakeLock.isHeld()) wakeLock.acquire();
         try {
             manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, this);
@@ -77,6 +79,7 @@ public class GpsService extends Service implements LocationListener {
         } catch (SecurityException | IllegalArgumentException e) { put("signal", "GPS non disponibile"); put("partial", true); }
     }
     private void pause() {
+        peakSamples.clear();
         put("accumulated", seconds()); started = 0;
         manager.removeUpdates(this); previous = null;
         if (wakeLock.isHeld()) wakeLock.release();
@@ -88,6 +91,7 @@ public class GpsService extends Service implements LocationListener {
         if ("start".equals(action) && (status.isEmpty() || "idle".equals(status))) {
             session = new JSONObject(); splitSeconds = 0;
             put("id", UUID.randomUUID().toString()); put("activity", intent.getStringExtra("activity"));
+            put("categoryId", intent.getStringExtra("categoryId"));
             put("date", intent.getStringExtra("date")); put("meters", 0); put("seconds", 0); put("accumulated", 0);
             put("splits", new JSONArray()); put("splitSeconds", 0); put("partial", false);
             put("status", "running"); put("signal", "In attesa del GPS"); started = SystemClock.elapsedRealtime();
@@ -107,7 +111,7 @@ public class GpsService extends Service implements LocationListener {
     @Override public void onLocationChanged(Location location) {
         if (session == null || !"running".equals(session.optString("status"))) return;
         if (!location.hasAccuracy() || location.getAccuracy() > 25 || (SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos()) > 10_000_000_000L) {
-            put("signal", "Segnale GPS debole"); put("partial", true); previous = null; store(); return;
+            put("signal", "Segnale GPS debole"); put("partial", true); previous = null; peakSamples.clear(); store(); return;
         }
         put("signal", "GPS attivo");
         put("speed", location.hasSpeed() ? Math.max(0, location.getSpeed() * 3.6) : 0);
@@ -115,7 +119,7 @@ public class GpsService extends Service implements LocationListener {
             double interval = (location.getElapsedRealtimeNanos() - previous.getElapsedRealtimeNanos()) / 1e9;
             double delta = previous.distanceTo(location);
             if (interval <= 0) return;
-            if (interval > 20 || delta / interval > 25) { put("partial", true); }
+            if (interval > 20 || delta / interval > 25) { put("partial", true); peakSamples.clear(); }
             else if (delta >= Math.max(3, (previous.getAccuracy() + location.getAccuracy()) / 4)) {
                 double before = session.optDouble("meters", 0), after = before + delta;
                 JSONArray splits = session.optJSONArray("splits"); double current = seconds();
@@ -125,11 +129,28 @@ public class GpsService extends Service implements LocationListener {
                     splits.put(Double.valueOf(crossing - splitSeconds)); splitSeconds = crossing;
                 }
                 put("meters", after); put("splitSeconds", splitSeconds);
-            } else { store(); return; }
+            } else { recordPeak(location); store(); return; }
         }
+        recordPeak(location);
         previous = location; store();
     }
-    @Override public void onProviderDisabled(String provider) { previous = null; if (session != null) { put("partial", true); put("signal", "GPS disattivato"); store(); } }
+    private void recordPeak(Location location) {
+        long time = location.getElapsedRealtimeNanos();
+        if (!location.hasSpeed() || (location.hasSpeedAccuracy() && location.getSpeedAccuracyMetersPerSecond() > 2)
+            || location.getSpeed() > 25 || (peakSamples.peekLast() != null
+            && time - peakSamples.peekLast().getElapsedRealtimeNanos() > 2_500_000_000L)) {
+            peakSamples.clear();
+            return;
+        }
+        peakSamples.addLast(location);
+        while (time - peakSamples.getFirst().getElapsedRealtimeNanos() > 5_000_000_000L) peakSamples.removeFirst();
+        if (time - peakSamples.getFirst().getElapsedRealtimeNanos() < 3_000_000_000L) return;
+        double minimum = location.getSpeed();
+        for (Location sample : peakSamples) minimum = Math.min(minimum, sample.getSpeed());
+        double peak = minimum * 3.6;
+        if (peak > session.optDouble("peakSpeed", 0)) put("peakSpeed", peak);
+    }
+    @Override public void onProviderDisabled(String provider) { previous = null; peakSamples.clear(); if (session != null) { put("partial", true); put("signal", "GPS disattivato"); store(); } }
     @Override public void onProviderEnabled(String provider) { previous = null; }
     @Override public void onStatusChanged(String p, int s, Bundle e) {}
     @Override public IBinder onBind(Intent intent) { return null; }

@@ -154,7 +154,7 @@ let progress = { type: '', period: 'session', metric: 'duration', exercise: '', 
 const graphFilters = {
   weight: { mode: 'month', custom: customRange() },
   macros: { mode: 'month', custom: customRange() },
-  training: { mode: 'week', custom: customRange() }
+  training: { mode: 'month', custom: customRange() }
 };
 let showWeightAverage = false;
 let showWeightCalories = false;
@@ -1361,9 +1361,7 @@ function cardioRecords(rows) {
   });
 }
 
-function cardioProgress(rows, range) {
-  const totalKm = rows.reduce((sum, row) => sum + row.gps.meters / 1000, 0);
-  const totalTime = rows.reduce((sum, row) => sum + row.gps.seconds, 0);
+function cardioRecordGroups(rows) {
   const categories = new Map();
   for (const row of rows) {
     if (!cardioEligible(row.gps)) continue;
@@ -1372,22 +1370,29 @@ function cardioProgress(rows, range) {
     if (!categories.has(key)) categories.set(key, { name: category?.name ?? 'Senza categoria', rows: [] });
     categories.get(key).rows.push(row);
   }
-  const records = [...categories.values()].map(category => {
+  return [...categories.values()].map(category => {
     const best = cardioRecords(category.rows);
-    return best.length ? `<details class="entry" ${categories.size === 1 ? 'open' : ''}><summary>${esc(category.name)}</summary>
+    return best.length ? `<details class="entry"><summary>${esc(category.name)}</summary>
       <ul class="chart-values cardio-record-list">${best.map(({ label, value, row, raw }) =>
         `<li><div class="card-menu-heading"><span><strong>${label}</strong> · ${value}${label === 'Chilometro più rapido' ? ` · ${fmt.format(3600 / raw)} km/h` : ''}</span>
           ${actionMenu(label, button('Dettagli', 'edit-workout', row.id))}</div>
           <small>${dateLabel(row.date)} · ${esc(row.name)}${row.gps.partial ? ' · GPS parziale' : ''}</small>
           </li>`).join('')}</ul></details>` : '';
   }).join('');
+}
+
+function cardioProgress(history, range) {
+  const rows = history.filter(row => inRange(row.date, range));
+  const totalKm = rows.reduce((sum, row) => sum + row.gps.meters / 1000, 0);
+  const totalTime = rows.reduce((sum, row) => sum + row.gps.seconds, 0);
   const points = rows.filter(row => row.gps.meters > 0 && row.gps.seconds > 0)
     .map(row => ({ date: row.date, name: row.name, partial: row.gps.partial, value: row.gps.seconds / (row.gps.meters / 1000) / 60 }));
   return `<section class="card"><h2>Passo e velocità GPS</h2>
     <label>Categoria cardio <select data-progress="cardio">${options({ '': 'Tutte', ...cardioCategoryOptions('', true), uncategorized: 'Senza categoria' }, progress.cardio)}</select></label>
     ${rows.length ? `<ul class="chart-values"><li>Sessioni <strong>${rows.length}</strong></li><li>Distanza totale <strong>${fmt.format(totalKm)} km</strong></li><li>Tempo attivo <strong>${clock(Math.round(totalTime))}</strong></li></ul>` : ''}
     ${chart('cardio-pace', [{ name: 'Passo e velocità media', points }], 'min/km', range, { bySession: true, secondaryUnit: 'km/h', paceSpeedScale: true })}
-    <h3>Record del periodo</h3>${records || empty('Nessuna prestazione ammessa ai record nel periodo scelto.')}</section>`;
+    <h3>Record del periodo</h3>${cardioRecordGroups(rows) || empty('Nessuna prestazione ammessa ai record nel periodo scelto.')}
+    <h3>Record assoluti</h3>${cardioRecordGroups(history) || empty('Nessuna prestazione ammessa ai record nello storico.')}</section>`;
 }
 
 function charts() {
@@ -1444,7 +1449,7 @@ function charts() {
     if (better(record, bestByDay.get(record.date))) bestByDay.set(record.date, record);
   }
   const record = records.reduce((best, item) => item.eligible && better(item, best) ? item : best, null);
-  const cardio = selected.filter(row => row.gps && filteredCardio(row));
+  const cardio = rows.filter(row => row.gps && filteredCardio(row));
   const exerciseValue = distanceExercise && progress.exerciseCardio !== 'distance' && record ?
     ` · ${byPace ? clock(Math.round(record.value * 60)) : fmt.format(record.value)} ${record.unit}` : '';
   return `${intro('Progressi')}<div class="stack"><section class="card">${periodControls('training')}</section>
@@ -1454,14 +1459,14 @@ function charts() {
     <label>Misura <select data-progress="metric">${options(Object.fromEntries(Object.entries(progressMetrics).map(([key, [label]]) => [key, label])), progress.metric)}</select></label></div>
     ${totals.length ? `<ul class="chart-values" aria-label="Totali degli allenamenti filtrati">${totals.join('')}</ul>` : ''}
     ${chart('training', [{ name: progressMetrics[progress.metric][0], points: series }], unit, range, { bySession, integerTicks: true })}</section>
-    ${cardioProgress(cardio, range)}
     <section class="card"><h2>Progressi per esercizio</h2>
     <label>Esercizio <select data-progress="exercise">${options({ '': 'Scegli esercizio', ...Object.fromEntries(exercises) }, progress.exercise)}</select></label>
     ${distanceExercise ? `<label>Misura cardio <select data-progress="exerciseCardio">${options({ distance: 'Distanza', ...cardioMeasures }, progress.exerciseCardio)}</select></label>` : ''}
     ${record ? `<p><strong>Record personale nello storico</strong>${exerciseValue} · ${esc(record.note)} · ${dateLabel(record.date)}${record.partial ? ' · GPS parziale' : ''}</p>` : ''}
     ${records.length ? chart('exercise', [{ name: 'Miglior serie del giorno', points: [...bestByDay.values()] }], records[0].unit, range,
       { integerTicks: !distanceExercise || progress.exerciseCardio === 'distance', ...(byPace ? { paceSpeedScale: true, secondaryUnit: 'km/h' } : {}) }) :
-      empty(progress.exercise ? 'Nessuna serie disponibile per questo esercizio e questa misura.' : 'Seleziona un esercizio con serie registrate.')}</section></div>`;
+      empty(progress.exercise ? 'Nessuna serie disponibile per questo esercizio e questa misura.' : 'Seleziona un esercizio con serie registrate.')}</section>
+    ${cardioProgress(cardio, range)}</div>`;
 }
 
 function upcomingAppointments() {
@@ -1510,7 +1515,8 @@ function agenda() {
     ${upcoming.has(item.id) && item.reminder && item.reminder !== 'off' ? `<p><small>Promemoria · ${item.reminderSeen ? 'Visualizzato' : appointmentReminders[item.reminder]}</small></p>` : ''}
     </article>`).join('') : empty('Nessun appuntamento.');
   return `${intro('Agenda')}<div class="stack">
-    <form class="card" id="appointment-form"><h2>${edited ? 'Modifica appuntamento' : 'Nuovo appuntamento'}</h2>
+    <details class="card" ${edited ? 'open' : ''}><summary class="card-disclosure-title">${edited ? 'Modifica appuntamento' : 'Nuovo appuntamento'}</summary>
+    <form id="appointment-form" class="stack">
       ${required(field('Titolo', 'title', edited?.title, 'placeholder="Es. Nutrizionista"'))}
       <input type="hidden" name="date" value="${esc(edited?.date ?? day())}">
       <input type="hidden" name="time" value="${esc(edited?.time ?? '')}">
@@ -1520,7 +1526,7 @@ function agenda() {
       </button></div>
       <label>Promemoria <select name="reminder">${options(appointmentReminders, edited ? edited.reminder ?? 'off' : 'day')}</select></label>
       ${field('Luogo', 'place', edited?.place)}<label>Note <textarea name="note" rows="2">${esc(edited?.note)}</textarea></label>
-      <div class="actions"><button type="submit">Salva appuntamento</button>${edited ? button('Annulla', 'cancel-appointment') : ''}</div></form>
+      <div class="actions"><button type="submit">Salva appuntamento</button>${edited ? button('Annulla', 'cancel-appointment') : ''}</div></form></details>
     <section class="card" id="upcoming-appointments"><h2>Prossimi appuntamenti</h2>${rows(appointments.filter(item => upcoming.has(item.id)))}</section>
     <section class="card"><h2>Appuntamenti passati</h2>${rows(appointments.filter(item => !upcoming.has(item.id)).reverse())}</section></div>`;
 }
@@ -1787,12 +1793,12 @@ const infoSections = [
     ['Lista della spesa', 'Seleziona una qualsiasi data della settimana. FitLog usa il piano valido per ciascun giorno, comprese le modifiche occasionali, ed esclude i pasti saltati o rimossi. Le quantità compatibili dello stesso alimento si sommano. Per esempio, 40 g e 60 g di avena diventano 100 g. Le quantità sono allineate a destra. Tocca la freccia di una categoria per aprirla o chiuderla. Le voci spuntate passano in Già acquistati, in fondo alla lista. Apri il gruppo e togli la spunta per ripristinare una voce. Le spunte sono salvate per settimana.', 'In Quantità da verificare trovi gli alimenti con porzioni incerte e le descrizioni dei pasti privi di dettagli. Nel menu ⋯ usa Specifica nome e quantità per risolvere tutte le occorrenze della stessa voce da questa settimana in poi. Se inserisci 200 g per due occorrenze di verdure a piacere, la lista avrà 400 g. Puoi correggere la risoluzione, riportarla da verificare o eliminare una singola occorrenza per la settimana.', 'Usa Aggiungi voce per prodotti extra. I nuovi campi partono da 1 pz. Scegli Una tantum o Ricorrente ogni settimana. Le voci ricorrenti compaiono anche nelle settimane successive, con spunte indipendenti. Dal menu puoi correggerle o interromperle dalla settimana selezionata.']],
   ['progressi', 'Progressi', 'Esplora durata, volume e record degli allenamenti.',
     ['Passo e velocità GPS', 'Ogni sessione appare come un singolo punto. Leggi il passo medio in min/km sull’asse sinistro e la velocità media in km/h sull’asse destro. Toccando il punto vedi entrambi i valori e l’eventuale indicazione di rilevazione parziale.'],
-    ['Categorie e record cardio', 'In Cardio GPS apri il menu ⋯ e scegli Gestisci categorie cardio per creare, rinominare o archiviare una categoria. Dal filtro Categoria cardio in Progressi puoi consultare i totali e i record del periodo per attività.', 'Le sessioni GPS parziali restano nello storico. Al salvataggio scegli se includerle nei record. Puoi cambiare scelta o categoria dal menu ⋯ nei Dettagli della sessione, alla voce Categoria e record GPS.', 'I migliori 5 e 10 km usano intertempi chilometrici consecutivi. La velocità di punta viene rilevata sulle nuove sessioni quando il GPS fornisce campioni sufficienti, usando un valore sostenuto per almeno tre secondi. In Progressi per esercizio puoi scegliere distanza, passo o velocità per gli esercizi a distanza.'],
-    ['Filtri e lettura dei grafici', 'Scegli il periodo corrente della settimana, del mese, dell’anno o un intervallo personalizzato. Filtra per tipologia di allenamento. Il raggruppamento iniziale è per sessione; puoi scegliere anche settimana e mese. I valori sulle tacche verticali sono interi, mentre l’etichetta del punto e Dati del grafico mantengono i decimali quando presenti.'],
+    ['Categorie e record cardio', 'In Cardio GPS apri il menu ⋯ e scegli Gestisci categorie cardio per creare, rinominare o archiviare una categoria. In Progressi il filtro Categoria cardio si applica al grafico GPS, ai totali e ai record per attività. I Record del periodo seguono le date selezionate. I Record assoluti considerano tutto lo storico. Tocca la freccia di una categoria per consultarli.', 'Le sessioni GPS parziali restano nello storico. Al salvataggio scegli se includerle nei record. Puoi cambiare scelta o categoria dal menu ⋯ nei Dettagli della sessione, alla voce Categoria e record GPS.', 'I migliori 5 e 10 km usano intertempi chilometrici consecutivi. La velocità di punta viene rilevata sulle nuove sessioni quando il GPS fornisce campioni sufficienti, usando un valore sostenuto per almeno tre secondi. In Progressi per esercizio puoi scegliere distanza, passo o velocità per gli esercizi a distanza.'],
+    ['Filtri e lettura dei grafici', 'Il periodo iniziale è il mese corrente. Puoi scegliere settimana, anno o un intervallo personalizzato. Il filtro Tipologia di Andamento non modifica il grafico GPS. Il raggruppamento iniziale è per sessione; puoi scegliere anche settimana e mese. I valori sulle tacche verticali sono interi, mentre l’etichetta del punto e Dati del grafico mantengono i decimali quando presenti.'],
     ['Misure dell’allenamento', 'Durata indica il tempo delle sessioni. Volume con carico somma kg × ripetizioni delle serie registrate. Per esempio, 50 kg × 8 ripetizioni contribuiscono 400 kg × rip. Ripetizioni a corpo libero conta quelle degli esercizi a ripetizioni o senza carico; tempo degli esercizi somma la durata delle serie a tempo e distanza. Distanza somma i km, mentre Giri di circuito somma i giri inseriti.', 'Per un circuito configurato come Un giro da ripetere, le misure del giro vengono moltiplicate per il numero di giri. Per esempio, 3 giri con 10 piegamenti e 15 squat producono 75 ripetizioni.'],
     ['Record personale', 'Seleziona un esercizio. Il record considera tutto lo storico della misura selezionata e il filtro per tipologia. Per gli esercizi con carico vince il peso maggiore; a parità di kg vince il numero maggiore di ripetizioni. Per esempio, 8 kg × 8 ripetizioni supera 8 kg × 6. Per il corpo libero, gli esercizi a tempo e quelli a distanza conta rispettivamente il massimo di ripetizioni, durata o km.', 'Il grafico della migliore serie giornaliera usa lo stesso criterio e mostra le giornate del periodo selezionato.']],
   ['agenda', 'Agenda', 'Organizza gli appuntamenti e trasferiscili al calendario.',
-    ['Inserimento e gestione', 'Inserisci titolo, data, ora, luogo facoltativo e note, quindi premi Salva appuntamento. Gli appuntamenti sono divisi tra prossimi e passati. Dal menu ⋯ puoi correggerli o eliminarli. I prossimi tre compaiono anche in Oggi.'],
+    ['Inserimento e gestione', 'Apri Nuovo appuntamento con la freccia. Inserisci titolo, data, ora, luogo facoltativo e note, quindi premi Salva appuntamento. Gli appuntamenti sono divisi tra prossimi e passati. Dal menu ⋯ puoi correggerli o eliminarli. I prossimi tre compaiono anche in Oggi.'],
     ['Data e ora', 'Tocca il campo Data e ora, scegli il giorno nel calendario con le frecce per cambiare mese e inserisci ore e minuti. Usa Imposta per riportare i valori nell’appuntamento, poi Salva appuntamento.'],
     ['Promemoria', 'Quando crei un appuntamento puoi scegliere 1 giorno prima, 1 settimana prima o Disattivato. Per i nuovi appuntamenti il valore iniziale è 1 giorno prima. FitLog mostra gli avvisi insieme, in una modale, quando l’app è visibile e l’appuntamento deve ancora iniziare. Se cambi data, ora o anticipo, l’avviso viene ricalcolato.'],
     ['Esportazione ICS', 'Nel menu di un appuntamento scegli Esporta ICS per scaricare il file. Aprilo con il calendario del telefono o del computer per importare l’evento nella relativa applicazione.']],

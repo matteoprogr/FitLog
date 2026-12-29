@@ -236,6 +236,10 @@ textarea { resize: vertical; }
 .session-exercise-meta > button { flex: none; }
 .exercise-skip { width: 2.75rem; height: 2.75rem; padding: 0; font-size: 1.15rem; }
 .session-exercise tr[data-action="select-workout-set"] { cursor: pointer; }
+.food-search { margin-block: .4rem; }
+.food-search > label { margin-block-start: .55rem; }
+.food-search-results { display: grid; gap: .35rem; max-height: 16rem; overflow: auto; }
+.food-search-results > button { display: grid; justify-items: start; text-align: start; overflow-wrap: anywhere; }
 .series-check { width: 2.75rem; height: 2.75rem; padding: 0; background: transparent; color: var(--green); }
 .series-check > span { display: grid; place-items: center; width: 1.55rem; height: 1.55rem; border: 2px solid var(--green); border-radius: 50%; }
 .series-check[aria-pressed=true] > span { background: var(--green); color: white; }

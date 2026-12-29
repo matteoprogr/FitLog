@@ -84,6 +84,13 @@ function readPortion(fields, suffix = '', previous) {
   return quantity === null && unit === null && previous?.quantity === undefined ? {} : { quantity, unit };
 }
 const incompletePortion = item => (item.quantity == null) !== (item.unit == null);
+const foodNutrients = { kcal: 'kcal', protein: 'g proteine', carbs: 'g carboidrati', fat: 'g grassi' };
+const foodSearchFields = ['name', 'quantity', 'unit', ...Object.keys(foodNutrients)];
+const foodSearch = (suffix = '') => `<details class="food-search" data-food-search="${suffix}">
+  <summary>Usa un alimento già registrato</summary>
+  <label>Cerca per nome <input type="search" data-food-query autocomplete="off"></label>
+  <div class="food-search-results" data-food-results aria-live="polite"></div>
+</details>`;
 const betterRecord = (record, best) => !best || record.value > best.value ||
   (record.value === best.value && record.repetitions > best.repetitions);
 const baseSet = () => ({ id: id(), load: '', reps: '', seconds: '', distance: '', rpe: '', kind: 'Normale' });
@@ -1187,6 +1194,7 @@ function planMealForm() {
     ${meal.items.length ? '<small>Modifica la quantità per ricalcolare automaticamente i nutrienti già inseriti.</small>' : ''}
     ${meal.items.map((item, index) => `<div class="entry disclosure-with-menu">
       <details ${item.name ? '' : 'open'}><summary>${esc(item.name || 'Nuovo alimento')}</summary>
+      ${foodSearch(`-${index}`)}
       <div class="fields">${required(field('Alimento', `item-name-${index}`, item.name))}
         ${portionFields(item, `-${index}`)}
         ${numeric('Energia (kcal)', `item-kcal-${index}`, item.kcal)}${numeric('Proteine (g)', `item-protein-${index}`, item.protein)}
@@ -1383,6 +1391,7 @@ function mealForm(meal) {
 
 function foodForm(edited) {
   return `<form id="food-form" class="stack"><h3>${edited ? 'Modifica alimento' : 'Aggiungi alimento'}</h3>
+      ${edited ? '' : foodSearch()}
       ${edited ? '<small>Quando cambi la quantità, i nutrienti già inseriti vengono ricalcolati.</small>' : ''}
       <div class="fields">${required(field('Alimento', 'name', edited?.name, 'placeholder="Es. Yogurt"'))}
       ${portionFields(edited)}
@@ -1871,7 +1880,7 @@ const infoSections = [
     ['Conferma e modifica dei pasti', 'I pasti previsti mostrano lo stato Da confermare, Registrato o Saltato. Usa Conferma pasto per registrare una voce oppure Conferma tutta la giornata per aggiungere i pasti in sospeso. Il menu ⋯ permette di saltare o ripristinare un pasto, eliminarlo dalla giornata o dal piano, e modificarlo solo per quella data oppure da quella data in poi. I pasti già registrati si possono correggere o eliminare anche dallo storico della giornata.'],
     ['Piano settimanale', 'La griglia mostra i giorni da lunedì a domenica. Scegli il giorno, poi apri il menu ⋯ in alto a destra per aggiungere un pasto previsto oppure importare un piano da JSON. Puoi modificare l’ordine dei pasti o copiarli verso più giorni. Importa piano mostra un’anteprima e permette di aggiungere o sostituire i pasti dalla data scelta. Svuota piano rimuove i pasti previsti da quella data. Quelli registrati restano nel diario.'],
     ['Piano personalizzato', 'Nella scheda Piano settimanale o Piano personalizzato, scegli la modalità Personalizzata e premi Applica modalità dalla data desiderata. Crea tipologie di giornata, come Allenamento, Cardio e Riposo, e aggiungi i pasti a ciascuna. In Assegna le giornate indica quale tipologia seguire per ogni data e salva. Puoi anche assegnare il tipo di giornata direttamente dal diario.', 'Il formato JSON meal-plan-custom permette di importare tipologie e, facoltativamente, assegnazioni a date esplicite. Puoi aggiungere o sostituire il piano. I giorni ancora da assegnare vengono segnalati nella lista della spesa.'],
-    ['Alimenti, porzioni e preferiti', 'In Modifica pasto tocca il nome o la freccia di un alimento per aprirne i dettagli. Usa quantità e unità separate, scegliendo g, kg, ml, l o pz. Quando cambi la quantità in un’unità compatibile, FitLog ricalcola i nutrienti già disponibili in proporzione. Per esempio, 100 g di pasta con 70 g di carboidrati diventano 84 g di carboidrati a 120 g di pasta.', 'Puoi salvare un pasto nei preferiti o nelle ricette, riusarlo scegliendo il numero di porzioni oppure copiare un pasto passato. Le quantità strutturate e i valori nutrizionali vengono scalati quando cambi il numero di porzioni.'],
+    ['Alimenti, porzioni e preferiti', 'In Modifica pasto tocca il nome o la freccia di un alimento per aprirne i dettagli. Usa quantità e unità separate, scegliendo g, kg, ml, l o pz. Quando cambi la quantità in un’unità compatibile, FitLog ricalcola i nutrienti già disponibili in proporzione. Per esempio, 100 g di pasta con 70 g di carboidrati diventano 84 g di carboidrati a 120 g di pasta.', 'Quando aggiungi un alimento nel diario o in un pasto previsto, apri Usa un alimento già registrato e cerca per nome. Scegli una voce per copiare porzione, calorie e macronutrienti dal diario. Le modifiche alla copia valgono per il pasto che stai compilando. Puoi salvare un pasto nei preferiti o nelle ricette, riusarlo scegliendo il numero di porzioni oppure copiare un pasto passato. Le quantità strutturate e i valori nutrizionali vengono scalati quando cambi il numero di porzioni.'],
     ['Lista della spesa', 'Seleziona una qualsiasi data della settimana. FitLog usa il piano valido per ciascun giorno, comprese le modifiche occasionali, ed esclude i pasti saltati o rimossi. Le quantità compatibili dello stesso alimento si sommano. Per esempio, 40 g e 60 g di avena diventano 100 g. Le quantità sono allineate a destra. Tocca la freccia di una categoria per aprirla o chiuderla. Le voci spuntate passano in Già acquistati, in fondo alla lista. Apri il gruppo e togli la spunta per ripristinare una voce. Le spunte sono salvate per settimana.', 'In Quantità da verificare trovi gli alimenti con porzioni incerte e le descrizioni dei pasti privi di dettagli. Nel menu ⋯ usa Specifica nome e quantità per risolvere tutte le occorrenze della stessa voce da questa settimana in poi. Se inserisci 200 g per due occorrenze di verdure a piacere, la lista avrà 400 g. Puoi correggere la risoluzione, riportarla da verificare o eliminare una singola occorrenza per la settimana.', 'Usa Aggiungi voce per prodotti extra. I nuovi campi partono da 1 pz. Scegli Una tantum o Ricorrente ogni settimana. Le voci ricorrenti compaiono anche nelle settimane successive, con spunte indipendenti. Dal menu puoi correggerle o interromperle dalla settimana selezionata.']],
   ['progressi', 'Progressi', 'Esplora durata, volume e record degli allenamenti.',
     ['Passo e velocità GPS', 'Ogni sessione appare come un singolo punto. Leggi il passo medio in min/km sull’asse sinistro e la velocità media in km/h sull’asse destro. Toccando il punto vedi entrambi i valori e l’eventuale indicazione di rilevazione parziale.'],
@@ -2266,6 +2275,29 @@ function saveAndRender(message) {
 }
 
 view.addEventListener('click', async event => {
+  const foodChoice = event.target.closest('[data-food-choice]');
+  if (foodChoice) {
+    const search = foodChoice.closest('[data-food-search]');
+    const form = search.closest('form');
+    const suffix = search.dataset.foodSearch;
+    const item = JSON.parse(foodChoice.dataset.foodChoice);
+    for (const key of foodSearchFields) {
+      const prefix = suffix && !['quantity', 'unit'].includes(key) ? 'item-' : '';
+      const field = form.elements[prefix + key + suffix];
+      field.value = item[key] ?? '';
+      if (key === 'unit') {
+        const unit = field.value;
+        for (const option of field.options) option.defaultSelected = option.value === unit;
+      } else {
+        field.defaultValue = field.value;
+      }
+    }
+    const quantity = form.elements['quantity' + suffix];
+    portionReferences.delete(quantity);
+    search.open = false;
+    search.querySelector('summary').focus();
+    return;
+  }
   const planOperation = event.target.closest('[data-plan-operation]');
   if (planOperation && planEditor) return submitPlanMeal(new FormData(planOperation.form), planOperation.value);
   const chartPager = event.target.closest('[data-chart-page]');
@@ -2903,7 +2935,7 @@ function adjustFoodPortion(target) {
   const match = target.name?.match(/^(?:item-)?(quantity|unit|kcal|protein|carbs|fat)(-\d+)?$/);
   if (!match) return;
   const [, key, suffix = ''] = match;
-  const names = ['kcal', 'protein', 'carbs', 'fat'];
+  const names = Object.keys(foodNutrients);
   const nutrientField = name => form.elements[(suffix ? 'item-' : '') + name + suffix];
   const quantityField = form.elements['quantity' + suffix];
   const unitField = form.elements['unit' + suffix];
@@ -2932,7 +2964,38 @@ function adjustFoodPortion(target) {
   }
 }
 
+function registeredFoodMatches(query) {
+  const keys = new Map();
+  for (const entry of state.foods) {
+    for (const meal of entry.meals) {
+      for (const item of meal.items) {
+        const name = normalizeName(item.name);
+        if (!name.includes(query)) continue;
+        const values = foodSearchFields.map(key => item[key] ?? null);
+        values[0] = name;
+        const key = JSON.stringify(values);
+        if (!keys.has(key)) keys.set(key, Object.fromEntries(foodSearchFields.map(field => [field, item[field] ?? null])));
+      }
+    }
+  }
+  return [...keys.values()].sort((a, b) => a.name.localeCompare(b.name, 'it'));
+}
+
 view.addEventListener('input', ({ target }) => {
+  if (target.matches('[data-food-query]')) {
+    const query = normalizeName(target.value);
+    const output = target.closest('[data-food-search]').querySelector('[data-food-results]');
+    if (!query) { output.textContent = ''; return; }
+    const matches = registeredFoodMatches(query);
+    output.innerHTML = matches.length ? matches.slice(0, 20).map(item => {
+      const nutrients = Object.entries(foodNutrients).filter(([key]) => item[key] != null)
+        .map(([key, label]) => `${fmt.format(item[key])} ${label}`).join(' · ');
+      return `<button type="button" class="secondary" data-food-choice="${esc(JSON.stringify(item))}"><strong>${esc(foodLabel(item))}</strong>
+        ${nutrients ? `<small>${esc(nutrients)}</small>` : ''}</button>`;
+    }).join('') + (matches.length > 20 ? '<small>Affina la ricerca per vedere gli altri risultati.</small>' : '') :
+      empty('Nessun alimento registrato con questo nome.');
+    return;
+  }
   adjustFoodPortion(target);
   if (target.closest('#workout-form') && target.matches('input:not([type=checkbox]), textarea')) readWorkoutInput(target);
 });
@@ -3479,6 +3542,10 @@ document.addEventListener('click', event => {
 }, true);
 
 document.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && event.target.matches('[data-food-query]')) {
+    event.preventDefault();
+    return;
+  }
   const point = event.target.closest('.chart-point');
   if (event.target.matches?.('tr[data-action="select-workout-set"]') && (event.key === 'Enter' || event.key === ' ')) {
     event.preventDefault();

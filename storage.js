@@ -80,7 +80,8 @@ const workout = value => entry(value, item =>
   date(item.date) && string(item.note) && number(item.rounds) && number(item.elapsed) &&
   optional(item.started, number) && list(item.exercises, exercise) &&
   (item.workoutProgress === undefined || (Array.isArray(item.workoutProgress) && item.workoutProgress.every(step =>
-    object(step) && string(step.exerciseId) && Boolean(step.exerciseId) && optional(step.setId, string)))) &&
+    object(step) && string(step.exerciseId) && Boolean(step.exerciseId) && optional(step.setId, string) &&
+    (step.bulk === undefined || typeof step.bulk === 'boolean')))) &&
   (item.selectedWorkoutSet === undefined || (object(item.selectedWorkoutSet) &&
     string(item.selectedWorkoutSet.exerciseId) && string(item.selectedWorkoutSet.setId))) &&
   item.exercises.every(row => row.supersetPartner == null || item.exercises.some(partner =>

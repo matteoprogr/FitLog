@@ -574,7 +574,7 @@ function workoutGuide(workout) {
   const pending = steps.filter(({ exercise, set }) => !exercise.skipped && !done.has(workoutStepKey(exercise.id, set?.id ?? null)));
   const selected = pending.find(({ exercise, set }) => set && workout.selectedWorkoutSet?.exerciseId === exercise.id && workout.selectedWorkoutSet.setId === set.id);
   const current = selected ?? pending[0];
-  return { current, done, history };
+  return { current, done, history, pending };
 }
 
 function focusWorkoutAdvance(previousExercise) {
@@ -594,6 +594,9 @@ function workoutOverview(item, kind) {
   const active = kind === 'active';
   const past = kind === 'past';
   const guide = active ? workoutGuide(item) : null;
+  const clockLabel = item.started === null ? 'Riprendi allenamento' : 'Pausa allenamento';
+  const canUndoBulk = guide?.history.some(step => step.bulk === true);
+  const bulkLabel = canUndoBulk ? 'Annulla completamento in blocco' : 'Segna tutta la scheda come eseguita';
   const openExercises = new Set([...view.querySelectorAll('.session-exercise[open]')].map(row => row.dataset.exercise));
   const details = [
     ...(isRoutine ? [] : [['Data', dateLabel(item.date)]]), ['Tipologia', item.type], ['Esercizi', item.exercises.length],
@@ -610,10 +613,18 @@ function workoutOverview(item, kind) {
         ...(active ? [button('Scarta bozza', 'discard', '', 'danger')] : []))}</div>
       <dl class="session-summary">${details.map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
       ${item.note ? `<p class="meal-note">${esc(item.note)}</p>` : ''}
-      ${active ? `<div class="actions"><strong id="workout-clock">${clock(elapsed(item))}</strong>
-        ${button(item.started === null ? 'Riprendi cronometro' : 'Pausa cronometro', 'preview-clock')}</div>` : ''}
       ${past || active || saved ? '' : button('Inizia allenamento', 'begin-preview-workout', '', '')}
       ${guide && !guide.current && item.exercises.length ? '<p><strong tabindex="-1" id="workout-guide-end">Nessuna serie da fare</strong></p>' : ''}
+      ${active ? `<div class="workout-summary-controls"><strong id="workout-clock">${clock(elapsed(item))}</strong>
+        <button type="button" class="secondary workout-summary-icon" data-action="preview-clock" aria-label="${clockLabel}" title="${clockLabel}">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${item.started === null ? '<path d="M8 5v14l11-7z"/>' : '<path d="M7 5h4v14H7zM14 5h4v14h-4z"/>'}</svg>
+        </button>
+        ${canUndoBulk || guide.pending.some(({ set }) => set) ? `
+        <button type="button" class="workout-summary-icon${canUndoBulk ? ' secondary' : ''}" data-action="complete-workout-sets" aria-label="${bulkLabel}" title="${bulkLabel}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="${canUndoBulk ? 'm9 4-5 5 5 5M4 9h10a5 5 0 0 1 0 10h-3' : 'm3 7 2 2 4-4m-6 10 2 2 4-4M13 8h8m-8 8h8'}"/>
+          </svg>
+        </button>` : ''}</div>` : ''}
     </section>
     ${item.gps ? `<section class="card"><h2>Dettagli GPS</h2>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}
       <details id="gps-settings"><summary>Categoria e record GPS</summary>
@@ -1860,7 +1871,7 @@ const infoSections = [
   ['allenamenti', 'Allenamenti', 'Crea schede, pianifica le sessioni e registra gli esercizi.',
     ['Cardio GPS', 'Nell’app Android apri Cardio GPS con la freccia, scegli corsa, camminata o bicicletta e premi Avvia GPS consentendo la posizione precisa. Chiudendo la card la registrazione continua e lo stato resta accanto al titolo. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo, velocità media e tempi dei singoli chilometri nello storico.'],
     ['Anteprima e avvio', 'Avvia ora, Avvia da Schede o Programma settimanale e Duplica aprono un’anteprima con il riepilogo e gli esercizi. Tocca la freccia di un esercizio per leggere le serie. Nel menu ⋯ trovi Modifica e Indietro. Le modifiche fatte qui valgono per la sessione. Inizia allenamento fa partire il cronometro nella stessa vista.'],
-    ['Allenamento in corso', 'Il cronometro resta visibile con il pulsante di pausa o ripresa. Nel menu ⋯ del riepilogo trovi Salva allenamento, Modifica, Indietro e Scarta bozza. Applica modifiche ti riporta al riepilogo. Usa Riprendi dall’elenco per ritrovare la sessione in corso.'],
+    ['Allenamento in corso', 'Le icone Pausa e Riprendi sono accanto al cronometro. La lista con doppia spunta, in basso a destra nel riepilogo, segna come eseguite tutte le serie rimanenti dopo la conferma. Dopo la conferma, nello stesso punto compare la freccia di annullamento. Toccala per annullare il completamento in blocco e conservare le spunte manuali. Gli esercizi saltati conservano le spunte già registrate. Nel menu ⋯ del riepilogo trovi Salva allenamento, Modifica, Indietro e Scarta bozza. Applica modifiche ti riporta al riepilogo. Usa Riprendi dall’elenco per ritrovare la sessione in corso.'],
     ['Guida alle serie', 'Durante l’allenamento FitLog evidenzia l’esercizio e la serie correnti. Per scegliere un’altra serie ancora da fare, apri la card dell’esercizio e tocca la sua riga. Usa il cerchio a destra per segnare la serie come eseguita o togliere la spunta. Quando completi la serie corrente, la guida torna alla prima serie ancora da fare, alternando gli esercizi nelle superserie. Se la guida passa a un altro esercizio, porta in vista il suo titolo e chiude la card precedente se tutte le sue serie sono eseguite.', 'Se hai impostato un recupero, la spunta avvia il conto alla rovescia accanto all’icona del timer. Puoi avviarlo anche toccando l’icona.', 'Salta o Ripristina è a destra del nome anche quando la card è chiusa. A card aperta, l’icona è sotto il timer oppure in alto a destra se l’esercizio è senza recupero. Salta esercizio chiude la card e porta in vista il prossimo esercizio da fare. Le serie già spuntate continuano a contare. La serie corrente, le spunte e i salti si conservano nella bozza. Al salvataggio, volume e record usano solo le serie spuntate con dati registrati.'],
     ['Registrare una sessione passata', 'Usa Registra a posteriori oppure seleziona un giorno passato nel Programma settimanale. Per una scheda ancora da registrare, il pulsante Registra sessione si trova sotto il nome e il riepilogo. Nel menu ⋯ dell’anteprima scegli Modifica per inserire i dati senza avviare il cronometro.'],
     ['Schede e programma', 'Nel menu ⋯ della card Schede trovi Nuova scheda e Importa scheda o programma. Dal menu ⋯ di una singola scheda, Dettagli apre la sua anteprima. Da lì puoi scegliere Inizia allenamento per usarla oppure Modifica nel menu ⋯ per aggiornare la scheda salvata.', 'Nel Programma settimanale seleziona il giorno e apri Assegna una scheda con la freccia. Puoi assegnare più schede allo stesso giorno e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente. Le sessioni sono legate alla data scelta.'],
@@ -2544,6 +2555,24 @@ view.addEventListener('click', async event => {
       if (!restoring) return focusWorkoutAdvance(exercise);
       const selector = `[data-preview-exercise="${CSS.escape(exercise.id)}"] :is(details[open], .collapsed-skip-action) .exercise-skip`;
       return view.querySelector(selector)?.focus();
+    }
+    case 'complete-workout-sets': {
+      if (sessionPreview?.kind !== 'active' || !state.draft) return;
+      const draft = state.draft;
+      const { history, pending } = workoutGuide(draft);
+      if (history.some(step => step.bulk === true)) {
+        draft.workoutProgress = history.filter(step => step.bulk !== true);
+        saveAndRender('Completamento in blocco annullato.');
+        return view.querySelector('[data-action="complete-workout-sets"]')?.focus({ preventScroll: true });
+      }
+      const completed = pending.filter(({ set }) => set).map(({ exercise, set }) => ({ exerciseId: exercise.id, setId: set.id, bulk: true }));
+      if (!completed.length) return;
+      if (!await confirmAction(trigger, 'Segnare tutta la scheda come eseguita?', 'Segna tutte come eseguite',
+        'Verranno spuntate le serie ancora da fare degli esercizi non saltati.')) return;
+      if (sessionPreview?.kind !== 'active' || state.draft !== draft) return;
+      draft.workoutProgress = history.concat(completed);
+      delete draft.selectedWorkoutSet;
+      return saveAndRender('Serie segnate come eseguite.');
     }
     case 'preview-clock': {
       if (sessionPreview?.kind !== 'active' || !state.draft) return;

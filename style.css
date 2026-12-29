@@ -231,6 +231,10 @@ textarea { resize: vertical; }
 .superset-exercise > .exercise-recovery { inset-inline-end: 0; }
 .session-exercise-current { border-inline-start: .25rem solid var(--green); padding-inline-start: .85rem; }
 .session-set-current { background: var(--mint); }
+.workout-summary-controls { display: flex; align-items: center; gap: .65rem; }
+.workout-summary-controls [data-action="complete-workout-sets"] { margin-inline-start: auto; }
+.workout-summary-icon { flex: none; width: 2.75rem; height: 2.75rem; padding: 0; }
+.workout-summary-icon svg { width: 1.3rem; height: 1.3rem; }
 .session-exercise .session-set-status { text-align: center; width: 1%; }
 .session-exercise-meta { display: flex; justify-content: space-between; align-items: flex-start; gap: .55rem; }
 .session-exercise-meta > button { flex: none; }

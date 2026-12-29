@@ -73,6 +73,7 @@ const set = value => entry(value, item =>
 const exercise = value => entry(value, item =>
   string(item.name) && string(item.group) && ['load', 'reps', 'time', 'distance'].includes(item.metric) &&
   (item.supersetPartner === undefined || optional(item.supersetPartner, string)) &&
+  (item.skipped === undefined || typeof item.skipped === 'boolean') &&
   list(item.sets, set));
 const workout = value => entry(value, item =>
   string(item.name) && ['Sala pesi', 'Circuito', 'Cardio', 'Altro'].includes(item.type) &&

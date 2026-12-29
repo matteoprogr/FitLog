@@ -93,7 +93,7 @@ const baseWorkout = () => ({
 });
 const baseMeal = (name = '') => ({ id: id(), name, manual: null, items: [] });
 const measureFields = { load: ['reps'], reps: ['reps'], time: ['seconds'], distance: ['distance', 'seconds'] };
-const completed = exercise => exercise.sets.filter(set => measureFields[exercise.metric].some(key => set[key] !== ''));
+const completed = exercise => exercise.sets.filter(set => set.done !== false && measureFields[exercise.metric].some(key => set[key] !== ''));
 const roundMultiplier = workout => workout.type === 'Circuito' && workout.circuitEntry === 'per-round' ? workout.rounds : 1;
 const sumSets = (workout, measure) => roundMultiplier(workout) * workout.exercises.reduce((total, exercise) =>
   total + completed(exercise).reduce((sum, set) => sum + measure(set, exercise.metric), 0), 0);
@@ -564,7 +564,7 @@ function workoutGuide(workout) {
   const valid = new Set(steps.map(({ exercise, set }) => workoutStepKey(exercise.id, set?.id ?? null)));
   const history = (workout.workoutProgress ?? []).filter(({ exerciseId, setId }) => valid.has(workoutStepKey(exerciseId, setId)));
   const done = new Set(history.map(({ exerciseId, setId }) => workoutStepKey(exerciseId, setId)));
-  const current = steps.find(({ exercise, set }) => !done.has(workoutStepKey(exercise.id, set?.id ?? null)));
+  const current = steps.find(({ exercise, set }) => !exercise.skipped && !done.has(workoutStepKey(exercise.id, set?.id ?? null)));
   return { current, done, history };
 }
 
@@ -593,7 +593,7 @@ function workoutOverview(item, kind) {
       ${active ? `<div class="actions"><strong id="workout-clock">${clock(elapsed(item))}</strong>
         ${button(item.started === null ? 'Riprendi cronometro' : 'Pausa cronometro', 'preview-clock')}</div>` : ''}
       ${past || active || saved ? '' : button('Inizia allenamento', 'begin-preview-workout', '', '')}
-      ${guide && !guide.current && item.exercises.length ? '<p><strong tabindex="-1" id="workout-guide-end">Tutte le serie completate</strong></p>' : ''}
+      ${guide && !guide.current && item.exercises.length ? '<p><strong tabindex="-1" id="workout-guide-end">Nessuna serie da fare</strong></p>' : ''}
     </section>
     ${item.gps ? `<section class="card"><h2>Dettagli GPS</h2>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}
       <details id="gps-settings"><summary>Categoria e record GPS</summary>
@@ -603,29 +603,33 @@ function workoutOverview(item, kind) {
       ${item.gps.partial ? `<label>Record personali <select name="recordPolicy">${options({ pending: 'Da valutare', ...cardioRecordChoices }, item.gps.recordPolicy ?? 'pending')}</select></label>` : ''}
       <button type="submit">Salva impostazioni GPS</button></form></details></section>` : ''}
     ${workoutExerciseBlocks(item, (exercise, paired) => {
-      const sets = saved ? completed(exercise) : exercise.sets;
+      const sets = saved && !exercise.sets.some(set => set.done !== undefined) ? completed(exercise) : exercise.sets;
       const current = guide?.current?.exercise === exercise;
+      const skipped = exercise.skipped || Boolean(guide?.done.has(workoutStepKey(exercise.id, null)));
+      const doneCount = sets.filter(set => active ? guide.done.has(workoutStepKey(exercise.id, set.id)) : set.done === true).length;
       const recovery = active && exercise.rest > 0;
       const columns = exercise.metric === 'load' ? [['load', 'kg'], ['reps', 'Rip.']] :
         exercise.metric === 'reps' ? [['reps', 'Rip.']] :
           exercise.metric === 'distance' ? [['distance', 'km'], ['seconds', 'Tempo']] : [['seconds', 'Tempo']];
-      return `<details class="${paired ? 'superset-exercise' : 'card'} session-exercise${current ? ' session-exercise-current' : ''}${recovery ? ' session-with-recovery' : ''}" data-exercise="${esc(exercise.id)}" ${current || openExercises.has(exercise.id) ? 'open' : ''}><summary>${esc(exerciseName(exercise))}${current ? ' <small>· In corso</small>' : ''}</summary>
+      return `<details class="${paired ? 'superset-exercise' : 'card'} session-exercise${current ? ' session-exercise-current' : ''}${recovery ? ' session-with-recovery' : ''}" data-exercise="${esc(exercise.id)}" ${current || openExercises.has(exercise.id) ? 'open' : ''}><summary>${esc(exerciseName(exercise))}${current ? ' <small>· In corso</small>' : ''}
+        ${skipped ? ` <small>· ${doneCount ? `${doneCount} ${doneCount === 1 ? 'eseguita' : 'eseguite'} · ${sets.length - doneCount} ${sets.length - doneCount === 1 ? 'saltata' : 'saltate'}` : 'Saltato'}</small>` : ''}</summary>
         ${recovery ? '<div class="exercise-recovery"><output data-recovery-countdown aria-label="Tempo di recupero restante" aria-live="off" hidden></output><button type="button" class="secondary recovery-icon" data-action="exercise-rest" aria-label="Avvia recupero" title="Avvia recupero"><span aria-hidden="true">◷</span></button></div>' : ''}
         <p><small>${metrics[exercise.metric]}${exercise.rest > 0 ? ` · Recupero ${fmt.format(exercise.rest)} s` : ''}</small></p>
-        ${active && !sets.length && (current || guide.done.has(workoutStepKey(exercise.id, null))) ?
-          button(current ? 'Prossimo esercizio' : 'Ripristina esercizio', 'toggle-empty-workout-step') : ''}
-        ${sets.length ? `<table><thead><tr><th scope="col">Serie</th>${columns.map(([, label]) => `<th scope="col">${label}</th>`).join('')}${active ? '<th class="session-set-status" scope="col">Eseguita</th>' : ''}</tr></thead>
+        ${sets.length ? `<table><thead><tr><th scope="col">Serie</th>${columns.map(([, label]) => `<th scope="col">${label}</th>`).join('')}${active ? '<th class="session-set-status" scope="col" aria-label="Serie eseguita"></th>' : ''}</tr></thead>
           <tbody>${sets.map((set, index) => {
             const currentSet = current && guide.current.set === set;
             const done = guide?.done.has(workoutStepKey(exercise.id, set.id));
             return `<tr data-set="${esc(set.id)}"${currentSet ? ' class="session-set-current" aria-current="step"' : ''}><th scope="row">${index + 1}
           ${currentSet ? '<small>Corrente</small>' : ''}
+          ${(skipped && active && !done) || (saved && set.done === false) ? `<small>${skipped ? 'Saltata' : 'Non eseguita'}</small>` : ''}
           ${set.kind && set.kind !== 'Normale' ? `<small>${esc(set.kind)}</small>` : ''}${set.rpe !== '' ? `<small>RPE ${esc(set.rpe)}</small>` : ''}</th>
           ${columns.map(([key]) => `<td>${set[key] === '' ? '—' : key === 'seconds' ? clock(set[key]) : fmt.format(set[key])}</td>`).join('')}
-          ${active ? `<td class="session-set-status"><button type="button" class="series-check" data-action="toggle-set-done" aria-pressed="${done}"
+          ${active ? `<td class="session-set-status"><button type="button" class="series-check" data-action="toggle-set-done" ${skipped ? 'disabled' : ''} aria-pressed="${done}"
             aria-label="${esc(`${exerciseName(exercise)}, serie ${index + 1} eseguita`)}"><span aria-hidden="true">${done ? '✓' : ''}</span></button></td>` : ''}</tr>`;
           }).join('')}</tbody></table>` :
-          empty(saved ? 'Nessuna serie registrata.' : 'Nessuna serie prevista.')}</details>`;
+          empty(saved ? 'Nessuna serie registrata.' : 'Nessuna serie prevista.')}
+        ${active && (skipped || !sets.length || doneCount < sets.length) ? `<div class="exercise-skip-actions">
+          <button type="button" class="secondary exercise-skip" data-action="toggle-workout-skip" aria-label="${skipped ? 'Ripristina esercizio' : 'Salta esercizio'}" title="${skipped ? 'Ripristina esercizio' : 'Salta esercizio'}"><span aria-hidden="true">${skipped ? '↶' : '⏭'}</span></button></div>` : ''}</details>`;
     }) || empty('Nessun esercizio.')}
   </div>`;
 }
@@ -722,6 +726,10 @@ function draftFrom(source) {
   delete copy.programSlot;
   delete copy.gps;
   delete copy.workoutProgress;
+  for (const exercise of copy.exercises) {
+    delete exercise.skipped;
+    for (const set of exercise.sets) delete set.done;
+  }
   return copy;
 }
 
@@ -738,7 +746,7 @@ function workoutError(item) {
   return '';
 }
 
-function saveCompletedWorkout(item) {
+function saveCompletedWorkout(item, guided = false) {
   const slot = state.workoutProgram.find(row => row.id === item.programSlot);
   if (slot && slot.weekday !== weekday(item.date)) delete item.programSlot;
   if (item.programSlot && state.workouts.some(row => row.id !== item.id && row.programSlot === item.programSlot && row.date === item.date)) {
@@ -747,6 +755,12 @@ function saveCompletedWorkout(item) {
   }
   item.elapsed = elapsed(item);
   item.started = null;
+  if (guided) {
+    const { done } = workoutGuide(item);
+    for (const exercise of item.exercises) {
+      for (const set of exercise.sets) set.done = done.has(workoutStepKey(exercise.id, set.id));
+    }
+  }
   delete item.workoutProgress;
   remove(state.workouts, item.id);
   state.workouts.push(item);
@@ -1819,7 +1833,7 @@ const infoSections = [
     ['Cardio GPS', 'Nell’app Android apri Cardio GPS con la freccia, scegli corsa, camminata o bicicletta e premi Avvia GPS consentendo la posizione precisa. Chiudendo la card la registrazione continua e lo stato resta accanto al titolo. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo, velocità media e tempi dei singoli chilometri nello storico.'],
     ['Anteprima e avvio', 'Avvia ora, Avvia da Schede o Programma settimanale e Duplica aprono un’anteprima con il riepilogo e gli esercizi. Tocca la freccia di un esercizio per leggere le serie. Nel menu ⋯ trovi Modifica e Indietro. Le modifiche fatte qui valgono per la sessione. Inizia allenamento fa partire il cronometro nella stessa vista.'],
     ['Allenamento in corso', 'Il cronometro resta visibile con il pulsante di pausa o ripresa. Nel menu ⋯ del riepilogo trovi Salva allenamento, Modifica, Indietro e Scarta bozza. Applica modifiche ti riporta al riepilogo. Usa Riprendi dall’elenco per ritrovare la sessione in corso.'],
-    ['Guida alle serie', 'FitLog evidenzia l’esercizio e la serie correnti. Tocca il cerchio nella colonna Eseguita per spuntare una serie o ripristinarla. Se hai impostato un recupero, la spunta avvia il conto alla rovescia. Puoi avviarlo anche dall’icona del timer in alto a destra dell’esercizio.', 'Nelle superserie i due esercizi si alternano. Per un esercizio senza serie usa Prossimo esercizio. Le spunte si conservano quando riprendi la bozza.'],
+    ['Guida alle serie', 'FitLog evidenzia l’esercizio e la serie correnti. Tocca il cerchio accanto alla serie per spuntarla o ripristinarla. Se hai impostato un recupero, la spunta avvia il conto alla rovescia. Puoi avviarlo anche dall’icona del timer in alto a destra dell’esercizio.', 'Nelle superserie i due esercizi si alternano. L’icona Salta esercizio in basso a destra fa avanzare la guida. Le serie già spuntate continuano a contare. Puoi ripristinare l’esercizio dalla stessa icona. Le spunte e i salti si conservano nella bozza. Al salvataggio, volume e record usano solo le serie spuntate con dati registrati.'],
     ['Registrare una sessione passata', 'Usa Registra a posteriori oppure seleziona un giorno passato nel Programma settimanale. Per una scheda ancora da registrare, il pulsante Registra sessione si trova sotto il nome e il riepilogo. Nel menu ⋯ dell’anteprima scegli Modifica per inserire i dati senza avviare il cronometro.'],
     ['Schede e programma', 'Nel menu ⋯ della card Schede trovi Nuova scheda e Importa scheda o programma. Dal menu ⋯ di una singola scheda, Dettagli apre la sua anteprima. Da lì puoi scegliere Inizia allenamento per usarla oppure Modifica nel menu ⋯ per aggiornare la scheda salvata.', 'Nel Programma settimanale seleziona il giorno e apri Assegna una scheda con la freccia. Puoi assegnare più schede allo stesso giorno e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente. Le sessioni sono legate alla data scelta.'],
     ['Esercizi e serie', 'Tocca il nome dell’esercizio o la freccia per aprire o chiudere la card. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Dal menu ⋯ puoi mostrare o nascondere RPE. I valori già inseriti si conservano.', 'Nel menu ⋯ scegli Imposta superserie, seleziona un altro esercizio della scheda e premi Collega esercizi. Puoi cambiare o rimuovere il collegamento da entrambi gli esercizi.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
@@ -2421,25 +2435,40 @@ view.addEventListener('click', async event => {
       persist();
       return showWorkoutOverview(draft, 'active');
     }
-    case 'toggle-set-done':
-    case 'toggle-empty-workout-step': {
+    case 'toggle-set-done': {
       if (sessionPreview?.kind !== 'active' || !state.draft) return;
       const { current, history } = workoutGuide(state.draft);
       const [exercise, set] = findSet(trigger, state.draft);
-      if (!exercise || (action === 'toggle-set-done' ? !set : exercise.sets.length > 0)) return;
-      const setId = set?.id ?? null;
-      const index = history.findIndex(step => step.exerciseId === exercise.id && step.setId === setId);
+      if (!exercise || !set || exercise.skipped) return;
+      const index = history.findIndex(step => step.exerciseId === exercise.id && step.setId === set.id);
       if (index >= 0) history.splice(index, 1);
-      else history.push({ exerciseId: exercise.id, setId });
+      else history.push({ exerciseId: exercise.id, setId: set.id });
       state.draft.workoutProgress = history;
       persist();
-      if (set && index < 0 && exercise.rest > 0) {
+      if (index < 0 && exercise.rest > 0) {
         timer.recover(exercise.rest, { workoutId: state.draft.id, exerciseId: exercise.id });
       }
       render();
       const advanced = index < 0 && current?.exercise === exercise && current.set === set;
-      const selector = advanced ? '.session-set-current .series-check, .session-exercise-current [data-action="toggle-empty-workout-step"], #workout-guide-end' :
-        `[data-exercise="${CSS.escape(exercise.id)}"] ${set ? `[data-set="${CSS.escape(set.id)}"] .series-check` : '[data-action="toggle-empty-workout-step"]'}`;
+      const selector = advanced ? '.session-set-current .series-check, .session-exercise-current .exercise-skip, #workout-guide-end' :
+        `[data-exercise="${CSS.escape(exercise.id)}"] [data-set="${CSS.escape(set.id)}"] .series-check`;
+      return view.querySelector(selector)?.focus();
+    }
+    case 'toggle-workout-skip': {
+      if (sessionPreview?.kind !== 'active' || !state.draft) return;
+      const draft = state.draft;
+      const [exercise] = findSet(trigger, draft);
+      if (!exercise) return;
+      const { current, history, done } = workoutGuide(draft);
+      const restoring = exercise.skipped || done.has(workoutStepKey(exercise.id, null));
+      if (restoring) delete exercise.skipped;
+      else exercise.skipped = true;
+      draft.workoutProgress = history.filter(step => step.exerciseId !== exercise.id || step.setId !== null);
+      persist();
+      render();
+      const selector = !restoring && current?.exercise === exercise ?
+        '.session-set-current .series-check, .session-exercise-current .exercise-skip, #workout-guide-end' :
+        `[data-exercise="${CSS.escape(exercise.id)}"] .exercise-skip`;
       return view.querySelector(selector)?.focus();
     }
     case 'preview-clock': {
@@ -2459,7 +2488,7 @@ view.addEventListener('click', async event => {
       const draft = state.draft;
       const error = workoutError(draft);
       if (error) return notify(error);
-      if (!saveCompletedWorkout(draft)) return;
+      if (!saveCompletedWorkout(draft, true)) return;
       state.draft = null;
       persist();
       showWorkoutOverview(draft, 'saved');
@@ -2616,7 +2645,9 @@ view.addEventListener('click', async event => {
     case 'add-set': {
       const [exercise] = findSet(trigger, item);
       const previous = exercise.sets.at(-1);
-      exercise.sets.push(previous ? { ...previous, id: id() } : baseSet());
+      const set = previous ? { ...previous, id: id() } : baseSet();
+      delete set.done;
+      exercise.sets.push(set);
       break;
     }
     case 'remove-set': {

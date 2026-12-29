@@ -224,6 +224,8 @@ textarea { resize: vertical; }
 .session-exercise-current { border-inline-start: .25rem solid var(--green); padding-inline-start: .85rem; }
 .session-set-current { background: var(--mint); }
 .session-exercise .session-set-status { text-align: center; width: 1%; }
+.exercise-skip-actions { display: flex; justify-content: flex-end; margin-top: .55rem; }
+.exercise-skip { width: 2.75rem; height: 2.75rem; padding: 0; font-size: 1.15rem; }
 .series-check { width: 2.75rem; height: 2.75rem; padding: 0; background: transparent; color: var(--green); }
 .series-check > span { display: grid; place-items: center; width: 1.55rem; height: 1.55rem; border: 2px solid var(--green); border-radius: 50%; }
 .series-check[aria-pressed=true] > span { background: var(--green); color: white; }

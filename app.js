@@ -608,13 +608,17 @@ function workoutOverview(item, kind) {
       const skipped = exercise.skipped || Boolean(guide?.done.has(workoutStepKey(exercise.id, null)));
       const doneCount = sets.filter(set => active ? guide.done.has(workoutStepKey(exercise.id, set.id)) : set.done === true).length;
       const recovery = active && exercise.rest > 0;
+      const skipAction = active && (skipped || !sets.length || doneCount < sets.length);
+      const skipButton = skipAction ? `<button type="button" class="secondary exercise-skip" data-action="toggle-workout-skip" aria-label="${skipped ? 'Ripristina esercizio' : 'Salta esercizio'}" title="${skipped ? 'Ripristina esercizio' : 'Salta esercizio'}"><span aria-hidden="true">${skipped ? '↶' : '⏭'}</span></button>` : '';
       const columns = exercise.metric === 'load' ? [['load', 'kg'], ['reps', 'Rip.']] :
         exercise.metric === 'reps' ? [['reps', 'Rip.']] :
           exercise.metric === 'distance' ? [['distance', 'km'], ['seconds', 'Tempo']] : [['seconds', 'Tempo']];
-      return `<details class="${paired ? 'superset-exercise' : 'card'} session-exercise${current ? ' session-exercise-current' : ''}${recovery ? ' session-with-recovery' : ''}" data-exercise="${esc(exercise.id)}" ${current || openExercises.has(exercise.id) ? 'open' : ''}><summary>${esc(exerciseName(exercise))}${current ? ' <small>· In corso</small>' : ''}
+      const card = `<details class="${paired ? 'superset-exercise' : 'card'} session-exercise${current ? ' session-exercise-current' : ''}${recovery || skipAction ? ' session-with-header-action' : ''}" data-exercise="${esc(exercise.id)}" ${current || openExercises.has(exercise.id) ? 'open' : ''}><summary>${esc(exerciseName(exercise))}${current ? ' <small>· In corso</small>' : ''}
         ${skipped ? ` <small>· ${doneCount ? `${doneCount} ${doneCount === 1 ? 'eseguita' : 'eseguite'} · ${sets.length - doneCount} ${sets.length - doneCount === 1 ? 'saltata' : 'saltate'}` : 'Saltato'}</small>` : ''}</summary>
-        ${recovery ? '<div class="exercise-recovery"><output data-recovery-countdown aria-label="Tempo di recupero restante" aria-live="off" hidden></output><button type="button" class="secondary recovery-icon" data-action="exercise-rest" aria-label="Avvia recupero" title="Avvia recupero"><span aria-hidden="true">◷</span></button></div>' : ''}
-        <p><small>${metrics[exercise.metric]}${exercise.rest > 0 ? ` · Recupero ${fmt.format(exercise.rest)} s` : ''}</small></p>
+        ${recovery ? '<div class="exercise-recovery"><output data-recovery-countdown aria-label="Tempo di recupero restante" aria-live="off" hidden></output><button type="button" class="secondary recovery-icon" data-action="exercise-rest" aria-label="Avvia recupero" title="Avvia recupero"><span aria-hidden="true">◷</span></button></div>' :
+          skipAction ? `<div class="exercise-recovery">${skipButton}</div>` : ''}
+        <p class="session-exercise-meta"><small>${metrics[exercise.metric]}${exercise.rest > 0 ? ` · Recupero ${fmt.format(exercise.rest)} s` : ''}</small>
+          ${recovery ? skipButton : ''}</p>
         ${sets.length ? `<table><thead><tr><th scope="col">Serie</th>${columns.map(([, label]) => `<th scope="col">${label}</th>`).join('')}${active ? '<th class="session-set-status" scope="col" aria-label="Serie eseguita"></th>' : ''}</tr></thead>
           <tbody>${sets.map((set, index) => {
             const currentSet = current && guide.current.set === set;
@@ -627,9 +631,9 @@ function workoutOverview(item, kind) {
           ${active ? `<td class="session-set-status"><button type="button" class="series-check" data-action="toggle-set-done" ${skipped ? 'disabled' : ''} aria-pressed="${done}"
             aria-label="${esc(`${exerciseName(exercise)}, serie ${index + 1} eseguita`)}"><span aria-hidden="true">${done ? '✓' : ''}</span></button></td>` : ''}</tr>`;
           }).join('')}</tbody></table>` :
-          empty(saved ? 'Nessuna serie registrata.' : 'Nessuna serie prevista.')}
-        ${active && (skipped || !sets.length || doneCount < sets.length) ? `<div class="exercise-skip-actions">
-          <button type="button" class="secondary exercise-skip" data-action="toggle-workout-skip" aria-label="${skipped ? 'Ripristina esercizio' : 'Salta esercizio'}" title="${skipped ? 'Ripristina esercizio' : 'Salta esercizio'}"><span aria-hidden="true">${skipped ? '↶' : '⏭'}</span></button></div>` : ''}</details>`;
+          empty(saved ? 'Nessuna serie registrata.' : 'Nessuna serie prevista.')}</details>`;
+      return skipAction ? `<div class="session-exercise-shell${paired ? ' superset-exercise-shell' : ''}" data-preview-exercise="${esc(exercise.id)}">
+        ${card}<div class="collapsed-skip-action" data-exercise="${esc(exercise.id)}">${skipButton}</div></div>` : card;
     }) || empty('Nessun esercizio.')}
   </div>`;
 }
@@ -1833,7 +1837,7 @@ const infoSections = [
     ['Cardio GPS', 'Nell’app Android apri Cardio GPS con la freccia, scegli corsa, camminata o bicicletta e premi Avvia GPS consentendo la posizione precisa. Chiudendo la card la registrazione continua e lo stato resta accanto al titolo. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo, velocità media e tempi dei singoli chilometri nello storico.'],
     ['Anteprima e avvio', 'Avvia ora, Avvia da Schede o Programma settimanale e Duplica aprono un’anteprima con il riepilogo e gli esercizi. Tocca la freccia di un esercizio per leggere le serie. Nel menu ⋯ trovi Modifica e Indietro. Le modifiche fatte qui valgono per la sessione. Inizia allenamento fa partire il cronometro nella stessa vista.'],
     ['Allenamento in corso', 'Il cronometro resta visibile con il pulsante di pausa o ripresa. Nel menu ⋯ del riepilogo trovi Salva allenamento, Modifica, Indietro e Scarta bozza. Applica modifiche ti riporta al riepilogo. Usa Riprendi dall’elenco per ritrovare la sessione in corso.'],
-    ['Guida alle serie', 'FitLog evidenzia l’esercizio e la serie correnti. Tocca il cerchio accanto alla serie per spuntarla o ripristinarla. Se hai impostato un recupero, la spunta avvia il conto alla rovescia. Puoi avviarlo anche dall’icona del timer in alto a destra dell’esercizio.', 'Nelle superserie i due esercizi si alternano. L’icona Salta esercizio in basso a destra fa avanzare la guida. Le serie già spuntate continuano a contare. Puoi ripristinare l’esercizio dalla stessa icona. Le spunte e i salti si conservano nella bozza. Al salvataggio, volume e record usano solo le serie spuntate con dati registrati.'],
+    ['Guida alle serie', 'FitLog evidenzia l’esercizio e la serie correnti. Tocca il cerchio accanto alla serie per spuntarla o ripristinarla. Se hai impostato un recupero, la spunta avvia il conto alla rovescia. Puoi avviarlo anche dall’icona del timer in alto a destra dell’esercizio.', 'Nelle superserie i due esercizi si alternano. L’icona Salta esercizio a destra della riga con il tipo di misura fa avanzare la guida. Le serie già spuntate continuano a contare. Puoi ripristinare l’esercizio dalla stessa icona. Le spunte e i salti si conservano nella bozza. Al salvataggio, volume e record usano solo le serie spuntate con dati registrati.'],
     ['Registrare una sessione passata', 'Usa Registra a posteriori oppure seleziona un giorno passato nel Programma settimanale. Per una scheda ancora da registrare, il pulsante Registra sessione si trova sotto il nome e il riepilogo. Nel menu ⋯ dell’anteprima scegli Modifica per inserire i dati senza avviare il cronometro.'],
     ['Schede e programma', 'Nel menu ⋯ della card Schede trovi Nuova scheda e Importa scheda o programma. Dal menu ⋯ di una singola scheda, Dettagli apre la sua anteprima. Da lì puoi scegliere Inizia allenamento per usarla oppure Modifica nel menu ⋯ per aggiornare la scheda salvata.', 'Nel Programma settimanale seleziona il giorno e apri Assegna una scheda con la freccia. Puoi assegnare più schede allo stesso giorno e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente. Le sessioni sono legate alla data scelta.'],
     ['Esercizi e serie', 'Tocca il nome dell’esercizio o la freccia per aprire o chiudere la card. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Dal menu ⋯ puoi mostrare o nascondere RPE. I valori già inseriti si conservano.', 'Nel menu ⋯ scegli Imposta superserie, seleziona un altro esercizio della scheda e premi Collega esercizi. Puoi cambiare o rimuovere il collegamento da entrambi gli esercizi.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
@@ -2468,7 +2472,7 @@ view.addEventListener('click', async event => {
       render();
       const selector = !restoring && current?.exercise === exercise ?
         '.session-set-current .series-check, .session-exercise-current .exercise-skip, #workout-guide-end' :
-        `[data-exercise="${CSS.escape(exercise.id)}"] .exercise-skip`;
+        `[data-preview-exercise="${CSS.escape(exercise.id)}"] :is(details[open], .collapsed-skip-action) .exercise-skip`;
       return view.querySelector(selector)?.focus();
     }
     case 'preview-clock': {

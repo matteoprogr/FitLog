@@ -968,6 +968,10 @@ function ensureNutrition() {
 
 const weekdays = ['Domenica', 'Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato'];
 const weekDaysInOrder = [1, 2, 3, 4, 5, 6, 0];
+const weekdayGrid = (label, action, selected) => `<div class="weekday-picker weekday-grid" role="group" aria-label="${label}">${weekDaysInOrder.map(index =>
+  `<button type="button" class="secondary" data-action="${action}" data-key="${index}" aria-label="${weekdays[index]}" aria-pressed="${index === selected}">
+    <span class="weekday-full">${weekdays[index]}</span><span class="weekday-short">${weekdays[index].slice(0, 3)}</span>
+  </button>`).join('')}</div>`;
 const weekdayDate = (reference, index) => nextDate(bucket(reference, 'week'), (index + 6) % 7);
 const planDate = index => weekdayDate(nutritionDate, index);
 const planRows = date => mealsForDate(state.mealPlan, date);
@@ -1007,9 +1011,7 @@ function workoutProgram() {
   return `<section class="card" id="workout-program">
     <div class="row"><div><h2>Programma settimanale</h2><small>Schede organizzate per giorno della settimana</small></div>
       <label>Data <input type="date" id="program-date" value="${programDate}"></label></div>
-    <div class="weekday-picker" role="group" aria-label="Giorno del programma">${weekDaysInOrder.map(index =>
-      `<button type="button" class="secondary" data-action="pick-program-day" data-key="${index}"
-        aria-pressed="${index === selected}">${weekdays[index]}</button>`).join('')}</div>
+    ${weekdayGrid('Giorno del programma', 'pick-program-day', selected)}
     <h3>${weekdays[selected]} · ${dateLabel(programDate)}</h3>
     ${slots.length ? slots.map(slot => {
       const template = routines.get(slot.routineId);
@@ -1066,10 +1068,9 @@ function weeklyPlan() {
   const date = chosenPlanDate();
   const rows = planRows(date);
   return `<section class="card">
-    <div class="row"><div><h2>Piano settimanale</h2><small>Settimana dal ${dateLabel(bucket(nutritionDate, 'week'))}</small></div>
-    <div class="actions">${button('Importa piano', 'open-file-import', 'meal-plan')}${button('Aggiungi pasto previsto', 'new-plan-meal', '', '')}</div></div>
-    <div class="weekday-picker" role="group" aria-label="Giorno del piano">${weekDaysInOrder.map(index =>
-      `<button type="button" class="secondary" data-action="pick-plan-day" data-key="${index}" aria-pressed="${index === selected}">${weekdays[index]}</button>`).join('')}</div>
+    <div class="card-menu-heading"><div><h2>Piano settimanale</h2><small>Settimana dal ${dateLabel(bucket(nutritionDate, 'week'))}</small></div>
+    ${actionMenu('Piano settimanale', button('Importa piano', 'open-file-import', 'meal-plan'), button('Aggiungi pasto previsto', 'new-plan-meal'))}</div>
+    ${weekdayGrid('Giorno del piano', 'pick-plan-day', selected)}
     <small>Modifiche valide da ${weekdays[selected].toLowerCase()} ${dateLabel(date)}.</small>
     ${rows.length ? rows.map(({ slot, meal }, index) => `<article class="entry plan-meal">
       <div class="card-menu-heading"><h3>${esc(meal.name)}</h3>
@@ -1091,13 +1092,13 @@ function customMealPlan() {
   const rows = selected ? editorRows(nutritionDate) : [];
   const start = bucket(nutritionDate, 'week');
   const days = Object.fromEntries(state.mealDayTypes.map(item => [item.id, item.name]));
-  return `<section class="card"><div class="row"><h2>Piano personalizzato</h2>
-      ${button('Importa piano', 'open-file-import', 'meal-plan')}</div>
+  return `<section class="card"><div class="card-menu-heading"><h2>Piano personalizzato</h2>
+      ${actionMenu('Piano personalizzato', button('Importa piano', 'open-file-import', 'meal-plan'),
+        ...(selected ? [button('Aggiungi pasto previsto', 'new-plan-meal')] : []))}</div>
     <form class="fields" id="new-meal-day-type">${required(field('Nuovo tipo di giornata', 'name', '', 'placeholder="Es. Allenamento" maxlength="80"'))}
       <button type="submit">Crea giornata</button></form>
     ${selected ? `<label>Giornata da configurare <select id="plan-day-type">${options(days, selected.id)}</select></label>
       <form class="fields" id="rename-meal-day-type">${required(field('Nome della giornata', 'name', selected.name))}<button type="submit">Rinomina</button></form>
-      ${button('Aggiungi pasto previsto', 'new-plan-meal', '', '')}
       <small>Modifiche valide dal ${dateLabel(nutritionDate)}.</small>
       ${rows.length ? rows.map(({ slot, meal }, index) => `<article class="entry plan-meal"><div class="card-menu-heading"><h3>${esc(meal.name)}</h3>
         ${actionMenu(meal.name, button('Modifica', 'edit-weekly-plan', slot.id),
@@ -1835,7 +1836,7 @@ const infoSections = [
   ['alimentazione', 'Alimentazione', 'Organizza la dieta, registra i pasti e prepara la lista della spesa.',
     ['Diario giornaliero', 'Seleziona una data e registra il totale calorico oppure i pasti e i singoli alimenti. I valori di proteine, carboidrati e grassi sono espressi in grammi e vengono sommati dagli alimenti inseriti.', 'Il totale dichiarato della giornata ha precedenza sulla somma dei pasti. Per esempio, 2.100 kcal dichiarate e un pranzo confermato da 650 kcal danno un totale giornaliero di 2.100 kcal, con 650 attribuite ai pasti. Usa Usa somma dei pasti per calcolare il totale dai pasti. Per un pasto vale la stessa regola tra stima dichiarata e somma degli alimenti.'],
     ['Conferma e modifica dei pasti', 'I pasti previsti mostrano lo stato Da confermare, Registrato o Saltato. Usa Conferma pasto per registrare una voce oppure Conferma tutta la giornata per aggiungere i pasti in sospeso. Il menu ⋯ permette di saltare o ripristinare un pasto, eliminarlo dalla giornata o dal piano, e modificarlo solo per quella data oppure da quella data in poi. I pasti già registrati si possono correggere o eliminare anche dallo storico della giornata.'],
-    ['Piano settimanale', 'La modalità iniziale associa la dieta ai giorni da lunedì a domenica. Scegli la data di riferimento e aggiungi i pasti, modifica l’ordine o copia tutti i pasti di un giorno verso più giorni. Importa piano accetta un JSON e mostra un’anteprima. Puoi aggiungere i pasti al piano esistente o sostituirlo dalla data scelta. Svuota piano rimuove i pasti previsti da quella data; quelli registrati restano nel diario.'],
+    ['Piano settimanale', 'La griglia mostra i giorni da lunedì a domenica. Scegli il giorno, poi apri il menu ⋯ in alto a destra per aggiungere un pasto previsto oppure importare un piano da JSON. Puoi modificare l’ordine dei pasti o copiarli verso più giorni. Importa piano mostra un’anteprima e permette di aggiungere o sostituire i pasti dalla data scelta. Svuota piano rimuove i pasti previsti da quella data. Quelli registrati restano nel diario.'],
     ['Piano personalizzato', 'Nella scheda Piano settimanale o Piano personalizzato, scegli la modalità Personalizzata e premi Applica modalità dalla data desiderata. Crea tipologie di giornata, come Allenamento, Cardio e Riposo, e aggiungi i pasti a ciascuna. In Assegna le giornate indica quale tipologia seguire per ogni data e salva. Puoi anche assegnare il tipo di giornata direttamente dal diario.', 'Il formato JSON meal-plan-custom permette di importare tipologie e, facoltativamente, assegnazioni a date esplicite. Puoi aggiungere o sostituire il piano. I giorni ancora da assegnare vengono segnalati nella lista della spesa.'],
     ['Alimenti, porzioni e preferiti', 'In Modifica pasto tocca il nome o la freccia di un alimento per aprirne i dettagli. Usa quantità e unità separate, scegliendo g, kg, ml, l o pz. Quando cambi la quantità in un’unità compatibile, FitLog ricalcola i nutrienti già disponibili in proporzione. Per esempio, 100 g di pasta con 70 g di carboidrati diventano 84 g di carboidrati a 120 g di pasta.', 'Puoi salvare un pasto nei preferiti o nelle ricette, riusarlo scegliendo il numero di porzioni oppure copiare un pasto passato. Le quantità strutturate e i valori nutrizionali vengono scalati quando cambi il numero di porzioni.'],
     ['Lista della spesa', 'Seleziona una qualsiasi data della settimana. FitLog usa il piano valido per ciascun giorno, comprese le modifiche occasionali, ed esclude i pasti saltati o rimossi. Le quantità compatibili dello stesso alimento si sommano. Per esempio, 40 g e 60 g di avena diventano 100 g. Le quantità sono allineate a destra. Tocca la freccia di una categoria per aprirla o chiuderla. Le voci spuntate passano in Già acquistati, in fondo alla lista. Apri il gruppo e togli la spunta per ripristinare una voce. Le spunte sono salvate per settimana.', 'In Quantità da verificare trovi gli alimenti con porzioni incerte e le descrizioni dei pasti privi di dettagli. Nel menu ⋯ usa Specifica nome e quantità per risolvere tutte le occorrenze della stessa voce da questa settimana in poi. Se inserisci 200 g per due occorrenze di verdure a piacere, la lista avrà 400 g. Puoi correggere la risoluzione, riportarla da verificare o eliminare una singola occorrenza per la settimana.', 'Usa Aggiungi voce per prodotti extra. I nuovi campi partono da 1 pz. Scegli Una tantum o Ricorrente ogni settimana. Le voci ricorrenti compaiono anche nelle settimane successive, con spunte indipendenti. Dal menu puoi correggerle o interromperle dalla settimana selezionata.']],

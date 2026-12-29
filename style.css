@@ -127,6 +127,13 @@ textarea { resize: vertical; }
 .nutrition-tabs button[aria-pressed=true], .weekday-picker button[aria-pressed=true] { background: var(--green); color: white; }
 .weekday-picker { display: flex; flex-wrap: wrap; gap: .4rem; }
 .weekday-picker button { padding: .45rem .65rem; }
+.weekday-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.weekday-grid button { min-height: 2.75rem; min-width: 0; padding-inline: .35rem; }
+.weekday-short { display: none; }
+@media (max-width: 390px) {
+  .weekday-full { display: none; }
+  .weekday-short { display: inline; }
+}
 .copy-day > form { margin-top: .65rem; }
 .copy-day fieldset { margin: 0; padding: .65rem; border: 1px solid var(--line); border-radius: .65rem; }
 .copy-day .weekday-picker { gap: .45rem .9rem; }

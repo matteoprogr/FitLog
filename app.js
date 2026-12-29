@@ -533,17 +533,39 @@ function supersetSelector(workout, exercise, partner) {
     <div class="actions">${button('Collega esercizi', 'link-superset', '', '')}${button('Annulla', 'cancel-superset')}</div></div>`;
 }
 
-function workoutExerciseBlocks(workout, renderExercise) {
+function workoutExerciseGroups(workout) {
   const shown = new Set();
-  return workout.exercises.map(exercise => {
-    if (shown.has(exercise.id)) return '';
+  return workout.exercises.flatMap(exercise => {
+    if (shown.has(exercise.id)) return [];
     const partner = supersetPartner(workout, exercise);
-    if (partner === exercise || partner?.supersetPartner !== exercise.id) return renderExercise(exercise);
+    if (partner === exercise || partner?.supersetPartner !== exercise.id) return [[exercise]];
     shown.add(exercise.id);
     shown.add(partner.id);
-    return `<section class="card superset-card"><h2>Superserie</h2>
-      ${renderExercise(exercise, true)}${renderExercise(partner, true)}</section>`;
-  }).join('');
+    return [[exercise, partner]];
+  });
+}
+
+function workoutExerciseBlocks(workout, renderExercise) {
+  return workoutExerciseGroups(workout).map(([exercise, partner]) => partner ?
+    `<section class="card superset-card"><h2>Superserie</h2>
+      ${renderExercise(exercise, true)}${renderExercise(partner, true)}</section>` : renderExercise(exercise)).join('');
+}
+
+const workoutStepKey = (exerciseId, setId) => JSON.stringify([exerciseId, setId]);
+
+function workoutGuide(workout) {
+  const steps = workoutExerciseGroups(workout).flatMap(group => {
+    const length = Math.max(1, ...group.map(exercise => exercise.sets.length));
+    return Array.from({ length }, (_, index) => group.flatMap(exercise => {
+      const set = exercise.sets[index];
+      return set || (index === 0 && !exercise.sets.length) ? [{ exercise, set }] : [];
+    })).flat();
+  });
+  const valid = new Set(steps.map(({ exercise, set }) => workoutStepKey(exercise.id, set?.id ?? null)));
+  const history = (workout.workoutProgress ?? []).filter(({ exerciseId, setId }) => valid.has(workoutStepKey(exerciseId, setId)));
+  const done = new Set(history.map(({ exerciseId, setId }) => workoutStepKey(exerciseId, setId)));
+  const current = steps.find(({ exercise, set }) => !done.has(workoutStepKey(exercise.id, set?.id ?? null)));
+  return { current, done, history };
 }
 
 function workoutOverview(item, kind) {
@@ -551,6 +573,7 @@ function workoutOverview(item, kind) {
   const isRoutine = kind === 'routine';
   const active = kind === 'active';
   const past = kind === 'past';
+  const guide = active ? workoutGuide(item) : null;
   const openExercises = new Set([...view.querySelectorAll('.session-exercise[open]')].map(row => row.dataset.exercise));
   const details = [
     ...(isRoutine ? [] : [['Data', dateLabel(item.date)]]), ['Tipologia', item.type], ['Esercizi', item.exercises.length],
@@ -570,6 +593,7 @@ function workoutOverview(item, kind) {
       ${active ? `<div class="actions"><strong id="workout-clock">${clock(elapsed(item))}</strong>
         ${button(item.started === null ? 'Riprendi cronometro' : 'Pausa cronometro', 'preview-clock')}</div>` : ''}
       ${past || active || saved ? '' : button('Inizia allenamento', 'begin-preview-workout', '', '')}
+      ${guide && !guide.current && item.exercises.length ? '<p><strong tabindex="-1" id="workout-guide-end">Tutte le serie completate</strong></p>' : ''}
     </section>
     ${item.gps ? `<section class="card"><h2>Dettagli GPS</h2>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}
       <details id="gps-settings"><summary>Categoria e record GPS</summary>
@@ -580,16 +604,27 @@ function workoutOverview(item, kind) {
       <button type="submit">Salva impostazioni GPS</button></form></details></section>` : ''}
     ${workoutExerciseBlocks(item, (exercise, paired) => {
       const sets = saved ? completed(exercise) : exercise.sets;
-      const columns = exercise.metric === 'load' ? [['load', 'kg'], ['reps', 'Ripetizioni']] :
-        exercise.metric === 'reps' ? [['reps', 'Ripetizioni']] :
+      const current = guide?.current?.exercise === exercise;
+      const recovery = active && exercise.rest > 0;
+      const columns = exercise.metric === 'load' ? [['load', 'kg'], ['reps', 'Rip.']] :
+        exercise.metric === 'reps' ? [['reps', 'Rip.']] :
           exercise.metric === 'distance' ? [['distance', 'km'], ['seconds', 'Tempo']] : [['seconds', 'Tempo']];
-      return `<details class="${paired ? 'superset-exercise' : 'card'} session-exercise" data-exercise="${esc(exercise.id)}" ${openExercises.has(exercise.id) ? 'open' : ''}><summary>${esc(exerciseName(exercise))}</summary>
+      return `<details class="${paired ? 'superset-exercise' : 'card'} session-exercise${current ? ' session-exercise-current' : ''}${recovery ? ' session-with-recovery' : ''}" data-exercise="${esc(exercise.id)}" ${current || openExercises.has(exercise.id) ? 'open' : ''}><summary>${esc(exerciseName(exercise))}${current ? ' <small>· In corso</small>' : ''}</summary>
+        ${recovery ? '<div class="exercise-recovery"><output data-recovery-countdown aria-label="Tempo di recupero restante" aria-live="off" hidden></output><button type="button" class="secondary recovery-icon" data-action="exercise-rest" aria-label="Avvia recupero" title="Avvia recupero"><span aria-hidden="true">◷</span></button></div>' : ''}
         <p><small>${metrics[exercise.metric]}${exercise.rest > 0 ? ` · Recupero ${fmt.format(exercise.rest)} s` : ''}</small></p>
-        ${active && exercise.rest > 0 ? button('Avvia recupero', 'exercise-rest') : ''}
-        ${sets.length ? `<table><thead><tr><th scope="col">Serie</th>${columns.map(([, label]) => `<th scope="col">${label}</th>`).join('')}</tr></thead>
-          <tbody>${sets.map((set, index) => `<tr><th scope="row">${index + 1}
+        ${active && !sets.length && (current || guide.done.has(workoutStepKey(exercise.id, null))) ?
+          button(current ? 'Prossimo esercizio' : 'Ripristina esercizio', 'toggle-empty-workout-step') : ''}
+        ${sets.length ? `<table><thead><tr><th scope="col">Serie</th>${columns.map(([, label]) => `<th scope="col">${label}</th>`).join('')}${active ? '<th class="session-set-status" scope="col">Eseguita</th>' : ''}</tr></thead>
+          <tbody>${sets.map((set, index) => {
+            const currentSet = current && guide.current.set === set;
+            const done = guide?.done.has(workoutStepKey(exercise.id, set.id));
+            return `<tr data-set="${esc(set.id)}"${currentSet ? ' class="session-set-current" aria-current="step"' : ''}><th scope="row">${index + 1}
+          ${currentSet ? '<small>Corrente</small>' : ''}
           ${set.kind && set.kind !== 'Normale' ? `<small>${esc(set.kind)}</small>` : ''}${set.rpe !== '' ? `<small>RPE ${esc(set.rpe)}</small>` : ''}</th>
-          ${columns.map(([key]) => `<td>${set[key] === '' ? '—' : key === 'seconds' ? clock(set[key]) : fmt.format(set[key])}</td>`).join('')}</tr>`).join('')}</tbody></table>` :
+          ${columns.map(([key]) => `<td>${set[key] === '' ? '—' : key === 'seconds' ? clock(set[key]) : fmt.format(set[key])}</td>`).join('')}
+          ${active ? `<td class="session-set-status"><button type="button" class="series-check" data-action="toggle-set-done" aria-pressed="${done}"
+            aria-label="${esc(`${exerciseName(exercise)}, serie ${index + 1} eseguita`)}"><span aria-hidden="true">${done ? '✓' : ''}</span></button></td>` : ''}</tr>`;
+          }).join('')}</tbody></table>` :
           empty(saved ? 'Nessuna serie registrata.' : 'Nessuna serie prevista.')}</details>`;
     }) || empty('Nessun esercizio.')}
   </div>`;
@@ -665,6 +700,16 @@ function workoutForm(item, isRoutine, previewMode = '') {
 function updateWorkoutClock() {
   const output = $('#workout-clock');
   if (output && state.draft) output.textContent = clock(elapsed(state.draft));
+  const recovery = state.timer?.recovery;
+  const seconds = recovery && state.timer.mode === 'down' && recovery.workoutId === state.draft?.id ?
+    Math.ceil(state.timer.duration - elapsed(state.timer)) : 0;
+  for (const countdown of view.querySelectorAll('[data-recovery-countdown]')) {
+    const exercise = countdown.closest('[data-exercise]');
+    const visible = seconds > 0 && recovery?.exerciseId === exercise.dataset.exercise;
+    countdown.hidden = !visible;
+    exercise.classList.toggle('recovery-counting', visible);
+    if (visible && countdown.textContent !== clock(seconds)) countdown.textContent = clock(seconds);
+  }
 }
 
 const activeWorkout = () => workoutEditor === 'preview-edit' ? sessionPreview?.edit : workoutEditor === 'routine' ? routine : state.draft;
@@ -676,6 +721,7 @@ function draftFrom(source) {
   copy.started = null;
   delete copy.programSlot;
   delete copy.gps;
+  delete copy.workoutProgress;
   return copy;
 }
 
@@ -701,6 +747,7 @@ function saveCompletedWorkout(item) {
   }
   item.elapsed = elapsed(item);
   item.started = null;
+  delete item.workoutProgress;
   remove(state.workouts, item.id);
   state.workouts.push(item);
   return true;
@@ -1771,6 +1818,7 @@ const infoSections = [
     ['Cardio GPS', 'Nell’app Android apri Cardio GPS con la freccia, scegli corsa, camminata o bicicletta e premi Avvia GPS consentendo la posizione precisa. Chiudendo la card la registrazione continua e lo stato resta accanto al titolo. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo, velocità media e tempi dei singoli chilometri nello storico.'],
     ['Anteprima e avvio', 'Avvia ora, Avvia da Schede o Programma settimanale e Duplica aprono un’anteprima con il riepilogo e gli esercizi. Tocca la freccia di un esercizio per leggere le serie. Nel menu ⋯ trovi Modifica e Indietro. Le modifiche fatte qui valgono per la sessione. Inizia allenamento fa partire il cronometro nella stessa vista.'],
     ['Allenamento in corso', 'Il cronometro resta visibile con il pulsante di pausa o ripresa. Nel menu ⋯ del riepilogo trovi Salva allenamento, Modifica, Indietro e Scarta bozza. Applica modifiche ti riporta al riepilogo. Usa Riprendi dall’elenco per ritrovare la sessione in corso.'],
+    ['Guida alle serie', 'FitLog evidenzia l’esercizio e la serie correnti. Tocca il cerchio nella colonna Eseguita per spuntare una serie o ripristinarla. Se hai impostato un recupero, la spunta avvia il conto alla rovescia. Puoi avviarlo anche dall’icona del timer in alto a destra dell’esercizio.', 'Nelle superserie i due esercizi si alternano. Per un esercizio senza serie usa Prossimo esercizio. Le spunte si conservano quando riprendi la bozza.'],
     ['Registrare una sessione passata', 'Usa Registra a posteriori oppure seleziona un giorno passato nel Programma settimanale. Per una scheda ancora da registrare, il pulsante Registra sessione si trova sotto il nome e il riepilogo. Nel menu ⋯ dell’anteprima scegli Modifica per inserire i dati senza avviare il cronometro.'],
     ['Schede e programma', 'Nel menu ⋯ della card Schede trovi Nuova scheda e Importa scheda o programma. Dal menu ⋯ di una singola scheda, Dettagli apre la sua anteprima. Da lì puoi scegliere Inizia allenamento per usarla oppure Modifica nel menu ⋯ per aggiornare la scheda salvata.', 'Nel Programma settimanale seleziona il giorno e apri Assegna una scheda con la freccia. Puoi assegnare più schede allo stesso giorno e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente. Le sessioni sono legate alla data scelta.'],
     ['Esercizi e serie', 'Tocca il nome dell’esercizio o la freccia per aprire o chiudere la card. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Dal menu ⋯ puoi mostrare o nascondere RPE. I valori già inseriti si conservano.', 'Nel menu ⋯ scegli Imposta superserie, seleziona un altro esercizio della scheda e premi Collega esercizi. Puoi cambiare o rimuovere il collegamento da entrambi gli esercizi.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
@@ -2367,9 +2415,31 @@ view.addEventListener('click', async event => {
       if (state.draft) return notify('Salva o scarta la sessione in corso prima di iniziarne un’altra.');
       const draft = sessionPreview.kind === 'routine' ? draftFrom(sessionPreview.item) : sessionPreview.item;
       draft.started = Date.now();
+      draft.workoutProgress = [];
       state.draft = draft;
       persist();
       return showWorkoutOverview(draft, 'active');
+    }
+    case 'toggle-set-done':
+    case 'toggle-empty-workout-step': {
+      if (sessionPreview?.kind !== 'active' || !state.draft) return;
+      const { current, history } = workoutGuide(state.draft);
+      const [exercise, set] = findSet(trigger, state.draft);
+      if (!exercise || (action === 'toggle-set-done' ? !set : exercise.sets.length > 0)) return;
+      const setId = set?.id ?? null;
+      const index = history.findIndex(step => step.exerciseId === exercise.id && step.setId === setId);
+      if (index >= 0) history.splice(index, 1);
+      else history.push({ exerciseId: exercise.id, setId });
+      state.draft.workoutProgress = history;
+      persist();
+      if (set && index < 0 && exercise.rest > 0) {
+        timer.recover(exercise.rest, { workoutId: state.draft.id, exerciseId: exercise.id });
+      }
+      render();
+      const advanced = index < 0 && current?.exercise === exercise && current.set === set;
+      const selector = advanced ? '.session-set-current .series-check, .session-exercise-current [data-action="toggle-empty-workout-step"], #workout-guide-end' :
+        `[data-exercise="${CSS.escape(exercise.id)}"] ${set ? `[data-set="${CSS.escape(set.id)}"] .series-check` : '[data-action="toggle-empty-workout-step"]'}`;
+      return view.querySelector(selector)?.focus();
     }
     case 'preview-clock': {
       if (sessionPreview?.kind !== 'active' || !state.draft) return;
@@ -2472,7 +2542,10 @@ view.addEventListener('click', async event => {
     }
     case 'exercise-rest': {
       const [exercise] = findSet(trigger, item);
-      if (exercise.rest > 0) timer.recover(exercise.rest);
+      if (exercise.rest > 0) {
+        timer.recover(exercise.rest, { workoutId: item.id, exerciseId: exercise.id });
+        updateWorkoutClock();
+      }
       return;
     }
     case 'open-superset': {
@@ -3112,6 +3185,7 @@ view.addEventListener('submit', async event => {
     item.exercises.forEach(row => { row.name = clean(row.name); });
     if (editingPreview && ['planned', 'active'].includes(sessionPreview.kind)) {
       if (sessionPreview.kind === 'active') {
+        item.workoutProgress = workoutGuide(item).history;
         state.draft = item;
         persist();
       }

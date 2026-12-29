@@ -78,6 +78,8 @@ const workout = value => entry(value, item =>
   string(item.name) && ['Sala pesi', 'Circuito', 'Cardio', 'Altro'].includes(item.type) &&
   date(item.date) && string(item.note) && number(item.rounds) && number(item.elapsed) &&
   optional(item.started, number) && list(item.exercises, exercise) &&
+  (item.workoutProgress === undefined || (Array.isArray(item.workoutProgress) && item.workoutProgress.every(step =>
+    object(step) && string(step.exerciseId) && Boolean(step.exerciseId) && optional(step.setId, string)))) &&
   item.exercises.every(row => row.supersetPartner == null || item.exercises.some(partner =>
     partner !== row && partner.id === row.supersetPartner && partner.supersetPartner === row.id)) &&
   (item.circuitEntry === undefined || ['total', 'per-round'].includes(item.circuitEntry)) &&
@@ -110,7 +112,9 @@ const diary = value => entry(value, row => date(row.date) && optional(row.manual
     row.meals.filter(item => item.planSlot !== undefined).length);
 const timer = value => object(value) && ['watch', 'down', 'interval'].includes(value.mode) &&
   ['duration', 'work', 'rest', 'rounds'].every(key => Number.isInteger(value[key]) && value[key] > 0) &&
-  number(value.elapsed) && optional(value.started, number);
+  number(value.elapsed) && optional(value.started, number) &&
+  (value.recovery === undefined || (object(value.recovery) &&
+    string(value.recovery.workoutId) && string(value.recovery.exerciseId)));
 const shoppingQuantity = item => string(item.name) && Boolean(item.name.trim()) && number(item.quantity) &&
   item.quantity > 0 && PORTION_UNITS.includes(item.unit);
 const shoppingWeek = row => entry(row, week =>

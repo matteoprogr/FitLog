@@ -79,6 +79,7 @@ export function setupTimer(read, save, notify) {
   };
   mode.onchange = () => {
     const timer = { ...current(), mode: mode.value, elapsed: 0, started: null };
+    delete timer.recovery;
     save(timer);
     configure(timer);
     tick();
@@ -93,7 +94,10 @@ export function setupTimer(read, save, notify) {
       for (const input of settings.querySelectorAll('input')) {
         if (!input.reportValidity()) return;
         const key = input.dataset.setting;
-        if (timer[key] !== Number(input.value)) timer.elapsed = 0;
+        if (timer[key] !== Number(input.value)) {
+          timer.elapsed = 0;
+          delete timer.recovery;
+        }
         timer[key] = Number(input.value);
       }
       if (remaining(timer)[2]) timer.elapsed = 0;
@@ -104,6 +108,7 @@ export function setupTimer(read, save, notify) {
   };
   document.querySelector('#timer-reset').onclick = () => {
     const timer = { ...current(), started: null, elapsed: 0 };
+    delete timer.recovery;
     save(timer);
     configure(timer);
     tick();
@@ -112,7 +117,7 @@ export function setupTimer(read, save, notify) {
   document.addEventListener('visibilitychange', tick);
   return {
     refresh() { configure(current()); tick(); },
-    recover(seconds) {
+    recover(seconds, recovery) {
       enableSound();
       const active = current();
       if (active.started !== null && active.mode !== 'down' && !remaining(active)[2]) {
@@ -120,7 +125,7 @@ export function setupTimer(read, save, notify) {
         return;
       }
       previousPhase = '';
-      const timer = { ...active, mode: 'down', duration: seconds, started: Date.now(), elapsed: 0 };
+      const timer = { ...active, mode: 'down', duration: seconds, started: Date.now(), elapsed: 0, recovery };
       save(timer);
       configure(timer);
       tick();

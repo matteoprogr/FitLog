@@ -206,6 +206,20 @@ textarea { resize: vertical; }
 .session-exercise table { width: 100%; border-collapse: collapse; }
 .session-exercise :is(th, td) { padding: .45rem .25rem; text-align: start; border-bottom: 1px solid var(--line); }
 .session-exercise th small { display: block; font-weight: normal; }
+.session-exercise thead th { white-space: nowrap; }
+.session-with-recovery { position: relative; }
+.session-with-recovery[open] > summary { min-height: 2.75rem; padding-inline-end: 3rem; }
+.session-with-recovery.recovery-counting[open] > summary { padding-inline-end: 8rem; }
+.exercise-recovery { position: absolute; inset-block-start: .5rem; inset-inline-end: .65rem; display: flex; align-items: center; gap: .4rem; }
+.exercise-recovery output { font-weight: 650; font-variant-numeric: tabular-nums; color: var(--green); white-space: nowrap; }
+.recovery-icon { width: 2.75rem; height: 2.75rem; padding: 0; font-size: 1.4rem; }
+.superset-exercise > .exercise-recovery { inset-inline-end: 0; }
+.session-exercise-current { border-inline-start: .25rem solid var(--green); padding-inline-start: .85rem; }
+.session-set-current { background: var(--mint); }
+.session-exercise .session-set-status { text-align: center; width: 1%; }
+.series-check { width: 2.75rem; height: 2.75rem; padding: 0; background: transparent; color: var(--green); }
+.series-check > span { display: grid; place-items: center; width: 1.55rem; height: 1.55rem; border: 2px solid var(--green); border-radius: 50%; }
+.series-check[aria-pressed=true] > span { background: var(--green); color: white; }
 .info-content { display: grid; gap: .75rem; }
 .info-content section > * + * { margin-top: .45rem; }
 .info-content section + section { padding-top: .75rem; border-top: 1px solid var(--line); }

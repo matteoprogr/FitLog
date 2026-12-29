@@ -81,6 +81,8 @@ const workout = value => entry(value, item =>
   optional(item.started, number) && list(item.exercises, exercise) &&
   (item.workoutProgress === undefined || (Array.isArray(item.workoutProgress) && item.workoutProgress.every(step =>
     object(step) && string(step.exerciseId) && Boolean(step.exerciseId) && optional(step.setId, string)))) &&
+  (item.selectedWorkoutSet === undefined || (object(item.selectedWorkoutSet) &&
+    string(item.selectedWorkoutSet.exerciseId) && string(item.selectedWorkoutSet.setId))) &&
   item.exercises.every(row => row.supersetPartner == null || item.exercises.some(partner =>
     partner !== row && partner.id === row.supersetPartner && partner.supersetPartner === row.id)) &&
   (item.circuitEntry === undefined || ['total', 'per-round'].includes(item.circuitEntry)) &&

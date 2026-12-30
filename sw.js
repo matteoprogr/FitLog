@@ -1,8 +1,8 @@
 const prefix = 'fitlog-shell-';
-const cacheName = prefix + '118';
+const cacheName = prefix + '132';
 const shell = [
   './', './index.html', './style.css', './app.js', './storage.js', './timer.js', './meal-plan.js', './imports.js', './shopping-list.js', './shopping-categories.js',
-  './manifest.webmanifest', './icons/fitlog-180.png', './icons/fitlog-192.png',
+  './workout-design.js', './workout-planning.js', './manifest.webmanifest', './icons/fitlog-180.png', './icons/fitlog-192.png',
   './icons/fitlog-512.png', './icons/fitlog-maskable-512.png'
 ];
 const appFiles = new Set(shell.map(path => new URL(path, self.registration.scope).href));

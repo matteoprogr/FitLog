@@ -1,9 +1,11 @@
 import { defaultCardioCategories, homeCards, initialState, migrateSupersets, navigationSections, openStorage, validateBackup } from './storage.js';
 import { clock, elapsed, setupTimer } from './timer.js';
 import { clearMealPlanFrom, mealPlanMode, mealsForDate, plannedVersion, removeDailyMeal, setDailyOverride, setDailySkip, setPlannedVersion, setRecurringMeal, weekday } from './meal-plan.js';
-import { DAYS, SET_KINDS, WORKOUT_TYPES, customMealPlanExample, importFormats, parseImport, workoutProgramExample } from './imports.js';
+import { DAYS, SET_KINDS, WORKOUT_TYPES, customMealPlanExample, importFormats, makeRoutineExport, parseImport, workoutProgramExample } from './imports.js';
 import { PORTION_UNITS, editableFoodPortion, manualItemsForWeek, shoppingResolutionsForWeek, shoppingRows } from './shopping-list.js';
 import { shoppingCategories, shoppingCategory } from './shopping-categories.js';
+import { analyzeWorkoutDesign, analyzeWorkoutWeek, catalogSearchKey, muscleGroups, plannedEffort, stockExercises, suggestedCatalogProfiles, validateWorkoutDesign } from './workout-design.js';
+import { compareWorkoutExercises, progressionReview, scoreCriteria, scoreWorkoutWeek } from './workout-planning.js';
 
 const $ = selector => document.querySelector(selector);
 const view = $('#view');
@@ -132,6 +134,7 @@ let routine;
 let workoutEditor = '';
 let sessionPreview = null;
 let programDate = day();
+let progressionRoutineId = '';
 let assignNewRoutine = false;
 let weightEdit = '';
 let nutritionDate = day();
@@ -512,9 +515,9 @@ function home() {
   const food = state.foods.find(entry => entry.date === day());
   const recent = [...state.workouts].sort(byNewest);
   const pending = plannedRowsForDiary(day(), food).filter(row => !row.logged && !row.skipped);
-  const scheduled = state.workoutProgram.filter(slot => slot.weekday === weekday(day()) &&
+  const scheduled = scheduledWorkouts(day()).filter(slot =>
     !state.workouts.some(row => row.date === day() && row.programSlot === slot.id))
-    .map(slot => state.routines.find(item => item.id === slot.routineId)).filter(Boolean);
+    .map(slot => slot.template);
   const upcoming = upcomingAppointments().slice(0, 3);
   const cards = ([key, markup]) => state.interfaceSettings.hiddenCards.includes(key) ? '' : markup;
   const overview = [
@@ -541,6 +544,7 @@ function workoutRow(item, kind) {
   return `<div class="entry"><div class="card-menu-heading"><div><strong>${esc(item.name)}</strong><br><small>${isRoutine ? '' : `${dateLabel(item.date)} · ${duration(item)} · `}${esc(item.type)} · ${item.exercises.length} esercizi</small></div>
     ${isRoutine ? `<div class="heading-primary-action">${button('Avvia', 'start-routine', item.id, '')}</div>` : ''}
     ${actionMenu(item.name, button('Dettagli', `edit-${kind}`, item.id),
+      ...(isRoutine ? [button('Esporta scheda JSON', 'export-routine', item.id)] : []),
       ...(isRoutine ? [] : [button('Duplica', 'duplicate', item.id), button('Crea scheda', 'make-routine', item.id)]),
       button('Elimina', `delete-${kind}`, item.id, 'danger'))}</div>
       ${!isRoutine && item.gps ? cardioHistorySummary(item.gps) : ''}</div>`;
@@ -560,8 +564,9 @@ function workouts() {
     ${state.draft ? button('Riprendi', 'resume', '', '') : button('Avvia ora', 'start', '', '') + button('Registra a posteriori', 'past')}</div></div>
     ${state.draft ? `<p>${esc(state.draft.name || 'Allenamento in corso')} · ${clock(elapsed(state.draft))}</p>` : ''}</section>
     ${workoutProgram()}
+    ${workoutPlanningPanel()}
     <section class="card"><div class="card-menu-heading"><h2>Schede</h2>
-    ${actionMenu('Schede', button('Nuova scheda', 'new-routine'), button('Importa scheda o programma', 'open-file-import', 'workout-routine'))}</div>
+    ${actionMenu('Schede', button('Progettazione schede', 'new-routine'), button('Importa scheda o programma', 'open-file-import', 'workout-routine'))}</div>
     ${state.routines.length ? state.routines.map(item => workoutRow(item, 'routine')).join('') : empty('Crea una scheda da riutilizzare negli allenamenti.')}</section>
     ${importPanel('workout-routine')}
     <section class="card">${historyHeading('Storico', 'workout', state.workouts.length)}<div ${expandedHistories.has('workout') ? '' : 'hidden'}><label>Tipologia <select id="history-type">${options({ '': 'Tutte', ...choices(types) }, historyType)}</select></label>
@@ -674,6 +679,7 @@ function workoutOverview(item, kind) {
       ${actionMenu('sessione',
         ...(active ? [button('Salva allenamento', 'save-active-preview')] : []),
         button('Modifica', 'edit-session-preview'),
+        ...(isRoutine ? [button('Salva versione', 'open-workout-version'), button('Esporta scheda JSON', 'export-routine', item.id)] : []),
         ...(saved && item.gps ? [button('Categoria e record GPS', 'open-gps-settings')] : []),
         button('Indietro', 'leave-workout'),
         ...(active ? [button('Scarta bozza', 'discard', '', 'danger')] : []))}</div>
@@ -692,6 +698,14 @@ function workoutOverview(item, kind) {
           </svg>
         </button>` : ''}</div>` : ''}
     </section>
+    ${isRoutine ? `<details class="card"><summary class="card-disclosure-title">Analisi della seduta</summary>
+      ${workoutDesignStats(item, new Map(workoutCatalog().map(entry => [entry.id, entry])))}</details>
+      <dialog id="workout-version-dialog" aria-labelledby="workout-version-title">
+        <h2 id="workout-version-title">Salva versione</h2>
+        <form id="save-workout-version" class="stack">
+          ${field('Nome della versione', 'name', '', 'maxlength="100" placeholder="Es. Prima settimana" autofocus')}
+          <div class="actions">${button('Annulla', 'close-workout-version')}<button type="submit">Salva versione</button></div>
+        </form></dialog>` : ''}
     ${item.gps ? `<section class="card"><h2>Dettagli GPS</h2>${cardioStats(item.gps)}${elevationProfile(item.gps)}${cardioSplits(item.gps, item.name)}
       <details id="gps-settings"><summary>Categoria e record GPS</summary>
       ${item.gps.partial ? `<p>Record personali · ${cardioRecordChoices[item.gps.recordPolicy] ?? 'Da valutare'}</p>` : ''}
@@ -723,7 +737,7 @@ function workoutOverview(item, kind) {
             return `<tr data-set="${esc(set.id)}"${active && !done && !skipped ? ' data-action="select-workout-set" tabindex="0"' : ''}${currentSet ? ' class="session-set-current" aria-current="step"' : ''}><th scope="row">${index + 1}
           ${currentSet ? '<small>Corrente</small>' : ''}
           ${(skipped && active && !done) || (saved && set.done === false) ? `<small>${skipped ? 'Saltata' : 'Non eseguita'}</small>` : ''}
-          ${set.kind && set.kind !== 'Normale' ? `<small>${esc(set.kind)}</small>` : ''}${set.rpe !== '' ? `<small>RPE ${esc(set.rpe)}</small>` : ''}</th>
+          ${set.kind && set.kind !== 'Normale' ? `<small>${esc(set.kind)}</small>` : ''}${set.rir != null && set.rir !== '' ? `<small>RIR ${esc(set.rir)}</small>` : set.rpe !== '' ? `<small>RPE ${esc(set.rpe)}</small>` : ''}</th>
           ${columns.map(([key]) => `<td>${set[key] === '' ? '—' : key === 'seconds' ? clock(set[key]) : fmt.format(set[key])}</td>`).join('')}
           ${active ? `<td class="session-set-status"><button type="button" class="series-check" data-action="toggle-set-done" ${skipped ? 'disabled' : ''} aria-pressed="${done}"
             aria-label="${esc(`${exerciseName(exercise)}, serie ${index + 1} eseguita`)}"><span aria-hidden="true">${done ? '✓' : ''}</span></button></td>` : ''}</tr>`;
@@ -743,12 +757,115 @@ function renderWorkoutPage() {
   heading.focus({ preventScroll: true });
 }
 
+const workoutCatalog = () => [...stockExercises, ...state.exerciseCatalog].sort((a, b) => a.name.localeCompare(b.name, 'it'));
+const catalogDescription = profile => [
+  profile.equipment,
+  `Diretto: ${profile.primary.map(key => muscleGroups[key]).join(', ')}`,
+  ...(Object.keys(profile.secondary).length ? [`Indiretto: ${Object.entries(profile.secondary).map(([key, weight]) => `${muscleGroups[key]} × ${fmt.format(weight)}`).join(', ')}`] : [])
+].filter(Boolean).join(' · ');
+
+function catalogResults(query) {
+  const terms = catalogSearchKey(query).split(' ').filter(Boolean);
+  const matches = workoutCatalog().filter(entry => {
+    const text = catalogSearchKey([entry.name, entry.equipment, ...entry.aliases,
+      ...entry.primary.map(key => muscleGroups[key]), ...Object.keys(entry.secondary).map(key => muscleGroups[key])].join(' '));
+    return terms.every(term => text.includes(term));
+  });
+  return matches.length ? matches.map(entry => `<div class="exercise-catalog-row">
+    <div><strong>${esc(entry.name)}</strong><small>${esc(catalogDescription(entry))}</small></div>
+    <button type="button" class="secondary" data-action="add-catalog-exercise" data-key="${esc(entry.id)}" aria-label="Aggiungi ${esc(entry.name)}">Aggiungi</button>
+  </div>`).join('') : empty('Nessun esercizio corrispondente.');
+}
+
+function workoutCatalogPanel() {
+  const previous = $('[data-exercise-catalog]');
+  const query = previous?.querySelector('[data-catalog-query]').value ?? '';
+  return `<details class="card exercise-catalog" data-exercise-catalog ${(previous?.open ?? matchMedia('(min-width: 62rem)').matches) ? 'open' : ''}>
+    <summary class="card-disclosure-title">Catalogo esercizi</summary>
+    <label>Cerca esercizi <input type="search" data-catalog-query value="${esc(query)}" placeholder="Nome, attrezzatura o muscolo"></label>
+    <div class="exercise-catalog-results" data-catalog-results aria-live="polite">${catalogResults(query)}</div>
+    <details class="custom-catalog-exercise">
+      <summary>Crea esercizio personalizzato</summary>
+      <div class="fields">
+        <label>Nome <input data-catalog-field="name" maxlength="100"></label>
+        <label>Attrezzatura <input data-catalog-field="equipment" maxlength="80"></label>
+        <label>Sinonimi <input data-catalog-field="aliases" maxlength="200" placeholder="Separati da virgola"></label>
+        <label>Misura <select data-catalog-field="metric">${options(metrics, 'load')}</select></label>
+      </div>
+      <p class="muted">Per ogni muscolo scegli un contributo diretto o una frazione indiretta. Un muscolo diretto vale una serie.</p>
+      <div class="fields">${Object.entries(muscleGroups).map(([key, label]) => `<label>${label} <select data-catalog-muscle="${key}">
+        ${options({ '': 'Nessuno', direct: 'Diretto', '0.25': 'Indiretto · 0,25', '0.5': 'Indiretto · 0,5', '0.75': 'Indiretto · 0,75' }, '')}
+      </select></label>`).join('')}</div>
+      ${button('Salva nel catalogo e aggiungi', 'create-catalog-exercise')}
+    </details>
+  </details>`;
+}
+
+function exerciseLinkPanel(item, catalog) {
+  const exercises = item.exercises.filter(exercise => exercise.name.trim());
+  if (!exercises.length) return '';
+  const linked = exercises.filter(exercise => catalog.has(exercise.catalogId)).length;
+  return `<details class="card exercise-links" id="routine-exercise-links" ${$('#routine-exercise-links')?.open ? 'open' : ''}>
+    <summary class="card-disclosure-title">Collega esercizi al catalogo <small>· ${linked}/${exercises.length}</small></summary>
+    <p class="muted">Scegli un esercizio del catalogo per ogni voce della scheda. Il collegamento aggiunge il profilo muscolare. Nome, serie, carichi e recuperi restano quelli della scheda.</p>
+    <div class="stack">${exercises.map((exercise, index) => {
+      const matches = suggestedCatalogProfiles(exercise.name, catalog.values());
+      const suggestedIds = new Set(matches.map(profile => profile.id));
+      const selected = exercise.catalogId ?? '';
+      const choices = profiles => options(Object.fromEntries(profiles.map(profile => [profile.id, profile.name])), selected);
+      return `<label>${index + 1}. ${esc(exercise.name)}
+        <select data-exercise-link="${esc(exercise.id)}">${options({ '': 'Nessun collegamento' }, selected)}
+          ${matches.length ? `<optgroup label="Corrispondenze suggerite">${choices(matches)}</optgroup>` : ''}
+          <optgroup label="Catalogo esercizi">${choices([...catalog.values()].filter(profile => !suggestedIds.has(profile.id)))}</optgroup>
+        </select></label>`;
+    }).join('')}</div>
+  </details>`;
+}
+
+function addCatalogExercise(item, profile) {
+  const exercise = { id: id(), name: profile.name, group: '', rest: 0, metric: profile.metric, catalogId: profile.id, sets: [baseSet()] };
+  item.exercises.push(exercise);
+  expandedExercises.add(exercise.id);
+  render();
+  view.querySelector(`[data-exercise="${CSS.escape(exercise.id)}"] .exercise-heading`)?.focus();
+}
+
+function workoutDesignStats(item, catalog) {
+  const stats = analyzeWorkoutDesign(item, workoutExerciseGroups(item), catalog);
+  const durationLabel = seconds => `${Math.ceil(seconds / 60)} min`;
+  const low = durationLabel(stats.durationLow);
+  const high = durationLabel(stats.durationHigh);
+  const duration = stats.durationHigh ? low === high ? high : `${low} – ${high}` : '—';
+  const max = Math.max(1, ...stats.muscles.map(row => row.direct + row.indirect));
+  const measures = [
+    ['Tonnellaggio', `${fmt.format(stats.tonnage)} kg`], ['Serie di lavoro', fmt.format(stats.sets)],
+    ['Durata stimata', duration], ...(stats.bodyReps ? [['Ripetizioni a corpo libero', fmt.format(stats.bodyReps)]] : []),
+    ...(stats.timedSeconds ? [['Tempo degli esercizi', durationLabel(stats.timedSeconds)]] : []),
+    ...(stats.distance ? [['Distanza', `${fmt.format(stats.distance)} km`]] : [])
+  ];
+  return `<dl class="session-summary">${measures.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
+    ${stats.missingRounds ? empty('Imposta i giri per calcolare il volume e la durata del circuito.') : ''}
+    ${stats.missingLoads ? empty(`${fmt.format(stats.missingLoads)} serie con carico o ripetizioni mancanti, escluse dal tonnellaggio.`) : ''}
+    ${stats.missingDuration ? empty(`Stima parziale · ${fmt.format(stats.missingDuration)} serie senza ripetizioni o durata.`) : ''}
+    <p class="muted">Stima con 2–4 secondi per ripetizione, durate inserite, recuperi tra serie o coppie in superserie e 30 secondi tra blocchi. Le serie di riscaldamento contano nella durata.</p>
+    <h3>Distribuzione muscolare per seduta</h3>
+    ${stats.unassigned ? empty(`${fmt.format(stats.unassigned)} serie di lavoro senza profilo muscolare. Collega gli esercizi al catalogo per includerle nella distribuzione.`) : ''}
+    ${stats.muscles.length ? `<ul class="muscle-volume-list">${stats.muscles.map(row => `<li>
+      <div><strong>${muscleGroups[row.key]}</strong><small>${fmt.format(row.direct)} dirette · ${fmt.format(row.indirect)} equivalenti indirette</small></div>
+      <div class="muscle-volume-bar" aria-hidden="true"><span style="width:${row.direct / max * 100}%"></span><span style="width:${row.indirect / max * 100}%"></span></div>
+      <small>${row.sources.map(source => `${esc(source.name)} · ${fmt.format(source.value)} ${source.kind === 'direct' ? 'dir.' : 'ind.'}`).join(' / ')}</small>
+    </li>`).join('')}</ul>` : empty('Nessuna serie associata a un profilo muscolare.')}
+    ${workoutEffortSummary(plannedEffort(item), 'routine-effort')}
+    <h3>Validazione scheda</h3>${workoutDesignIssues(validateWorkoutDesign(item, stats, state.designSettings), 'Nessuna segnalazione per questa scheda.')}`;
+}
+
 function workoutForm(item, isRoutine, previewMode = '') {
   const setField = (label, key, set, step, max) => numeric(label, key, set[key], 0, step, max);
-  return `${intro(isRoutine ? 'Scheda di allenamento' : previewMode ? 'Modifica sessione' :
+  const catalog = isRoutine ? new Map(workoutCatalog().map(entry => [entry.id, entry])) : null;
+  return `${intro(isRoutine ? 'Progettazione schede' : previewMode ? 'Modifica sessione' :
     state.workouts.some(row => row.id === item.id) ? 'Dettagli sessione' : 'Sessione di allenamento')}
-    <form id="workout-form" class="stack">
-      <section class="card"><div class="fields">
+    <form id="workout-form" class="stack${isRoutine ? ' routine-designer' : ''}">
+      <section class="card${isRoutine ? ' routine-designer-settings' : ''}"><div class="fields">
         ${required(field('Nome', 'name', item.name, 'maxlength="100" placeholder="Es. Full body"'))}
         <label>Tipologia <select name="type">${options(choices(types), item.type)}</select></label>
         ${isRoutine ? '' : required(field('Data', 'date', item.date, 'type="date"'))}
@@ -761,6 +878,12 @@ function workoutForm(item, isRoutine, previewMode = '') {
       ${isRoutine || previewMode === 'planned' ? '' : `<div class="fields">${numeric('Tempo accumulato (min, modificabile)', 'minutes', Math.round(item.elapsed / .6) / 100, 0, 'any')}</div>`}
       <label>Note <textarea name="note" rows="2">${esc(item.note)}</textarea></label>
       </section>
+      ${isRoutine ? `<aside class="stack routine-designer-tools" aria-label="Catalogo e analisi">${workoutCatalogPanel()}
+        <div data-exercise-link-panel>${exerciseLinkPanel(item, catalog)}</div>
+        <details class="card" data-design-analysis ${($('[data-design-analysis]')?.open ?? matchMedia('(min-width: 62rem)').matches) ? 'open' : ''}>
+          <summary class="card-disclosure-title">Analisi della seduta</summary>
+          <div data-design-stats>${workoutDesignStats(item, catalog)}</div>
+        </details></aside><div class="stack routine-designer-exercises">` : ''}
       ${workoutExerciseBlocks(item, (exercise, paired) => {
         const previous = isRoutine ? null : lastExercise(exercise.name, item.id);
         const expanded = expandedExercises.has(exercise.id);
@@ -769,21 +892,26 @@ function workoutForm(item, isRoutine, previewMode = '') {
         const group = exercise.group.trim();
         const linked = Boolean(partner || group);
         const showSuperset = !paired && linked && (visibleSupersets.get(exercise) ?? true);
-        const showRpe = visibleRpe.get(exercise) ?? exercise.sets.some(set => set.rpe !== '');
+        const showRpe = visibleRpe.get(exercise) ?? exercise.sets.some(set => set.rpe !== '' || (set.rir != null && set.rir !== ''));
         return `<section class="${paired ? 'superset-exercise' : 'card'}" data-exercise="${esc(exercise.id)}">
           <div class="card-menu-heading"><button type="button" class="disclosure-toggle exercise-heading" data-action="toggle-exercise" data-key="${esc(exercise.id)}" aria-expanded="${expanded}">${name}${showSuperset ? `<small>Superserie ${partner ? 'con ' + esc(exerciseName(partner)) : esc(group)}</small>` : ''}</button>
           ${actionMenu(exercise.name || 'esercizio',
               button(linked ? 'Cambia superserie' : 'Imposta superserie', 'open-superset'),
               ...(linked && !paired ? [button(showSuperset ? 'Nascondi superserie' : 'Mostra superserie', showSuperset ? 'hide-superset' : 'show-superset')] : []),
               ...(linked ? [button('Rimuovi superserie', 'remove-superset')] : []),
-              showRpe ? button('Nascondi RPE', 'hide-rpe') : button('Mostra RPE', 'show-rpe'),
+              showRpe ? button('Nascondi RIR / RPE', 'hide-rpe') : button('Mostra RIR / RPE', 'show-rpe'),
               button('Rimuovi esercizio', 'remove-exercise', '', 'danger'))}</div>
           <div class="exercise-content" ${expanded ? '' : 'hidden'}>
           <div class="fields">${required(field('Esercizio', 'exercise-name', exercise.name, 'maxlength="100" placeholder="Es. Squat"'))}
             <label>Misura <select name="metric">${options(metrics, exercise.metric)}</select></label>
             ${numeric('Recupero (s)', 'rest', exercise.rest, 0, 1, 86400)}
           </div>
+          ${isRoutine ? `<label>Profilo muscolare <select name="catalog-id">
+            ${options({ '': 'Nessun profilo', ...Object.fromEntries([...catalog].map(([key, entry]) => [key, entry.name])) }, exercise.catalogId ?? '')}
+          </select></label>
+          ${catalog.has(exercise.catalogId) ? `<small>${esc(catalogDescription(catalog.get(exercise.catalogId)))}</small>` : ''}` : ''}
           ${supersetEditor === exercise ? supersetSelector(item, exercise, partner) : ''}
+          ${showRpe ? '<small>Per ogni serie puoi indicare RIR oppure RPE. Compilando un valore si svuota l’altro.</small>' : ''}
           <small data-previous ${previous ? '' : 'hidden'}>${previous ? `Ultima sessione · ${completed(previous).map(set => setSummary(set, previous.metric)).join(' / ')}` : ''}</small>
           <div>${exercise.sets.map((set, index) => `<div class="set" data-set="${esc(set.id)}">
             <div class="card-menu-heading set-heading"><small>Serie ${index + 1}</small>
@@ -791,13 +919,15 @@ function workoutForm(item, isRoutine, previewMode = '') {
             ${exercise.metric === 'load' ? setField('kg', 'load', set, 'any') : ''}
             ${['load', 'reps'].includes(exercise.metric) ? setField('Rip.', 'reps', set, 1) : setField('Secondi', 'seconds', set, 'any')}
             ${exercise.metric === 'distance' ? setField('km', 'distance', set, 'any') : ''}
-            ${showRpe ? setField('RPE', 'rpe', set, '0.5', 10) : ''}
+            ${showRpe ? setField('RIR', 'rir', set, '0.5', 10) + setField('RPE', 'rpe', set, '0.5', 10) : ''}
             <label>Tipo <select name="kind">${options(choices(SET_KINDS), set.kind ?? 'Normale')}</select></label></div>`).join('')}</div>
           <div class="actions">${button('Aggiungi serie', 'add-set')}</div></div>
         </section>`;
       })}
-      <section class="card actions${isRoutine ? '' : ' workout-footer'}">${button('Aggiungi esercizio', 'add-exercise')}
+      ${isRoutine ? '</div>' : ''}
+      <section class="card actions${isRoutine ? ' routine-designer-actions' : ' workout-footer'}">${button('Aggiungi esercizio', 'add-exercise')}
         <button type="submit">${['planned', 'active'].includes(previewMode) ? 'Applica modifiche' : previewMode === 'saved' ? 'Salva modifiche' : isRoutine ? 'Salva scheda' : 'Salva allenamento'}</button>
+        ${isRoutine ? button('Esporta scheda JSON', 'export-routine') : ''}
         ${previewMode ? button('Annulla', 'cancel-session-edit') : isRoutine ? button('Annulla', 'leave-workout') : ''}</section>
     </form>`;
 }
@@ -825,6 +955,7 @@ function draftFrom(source) {
   copy.elapsed = 0;
   copy.started = null;
   delete copy.programSlot;
+  delete copy.routineId;
   delete copy.gps;
   delete copy.workoutProgress;
   delete copy.selectedWorkoutSet;
@@ -840,6 +971,12 @@ function showWorkoutOverview(item, kind) {
   workoutEditor = 'preview';
   if (page() === 'allenamenti') return renderWorkoutPage();
   location.hash = 'allenamenti';
+}
+
+function draftFromRoutine(source) {
+  const draft = draftFrom(source);
+  draft.routineId = source.id;
+  return draft;
 }
 
 function workoutError(item) {
@@ -1090,6 +1227,20 @@ const weekdayGrid = (label, action, selected) => `<div class="weekday-picker wee
     <span class="weekday-full">${weekdays[index]}</span><span class="weekday-short">${weekdays[index].slice(0, 3)}</span>
   </button>`).join('')}</div>`;
 const weekdayDate = (reference, index) => nextDate(bucket(reference, 'week'), (index + 6) % 7);
+
+function scheduledWorkouts(date) {
+  return state.workoutProgram.filter(slot => slot.weekday === weekday(date)).flatMap(slot => {
+    const source = state.routines.find(item => item.id === slot.routineId);
+    if (!source) return [];
+    return [{ ...slot, template: source }];
+  });
+}
+
+function routineSnapshot(workout) {
+  const ids = new Set(workout.exercises.map(exercise => exercise.catalogId));
+  return { workout: structuredClone(workout), profiles: structuredClone(workoutCatalog().filter(profile => ids.has(profile.id))) };
+}
+
 const planDate = index => weekdayDate(nutritionDate, index);
 const planRows = date => mealsForDate(state.mealPlan, date);
 const planMode = date => mealPlanMode(state.mealPlanModes, date);
@@ -1118,12 +1269,228 @@ function copyDayForm(kind, source) {
     </form></details>`;
 }
 
+function workoutEffortSummary(effort, id) {
+  const bands = [['nearLimit', 'RIR 0–1'], ['demanding', 'RIR oltre 1 fino a 3'], ['moderate', 'RIR oltre 3'], ['missing', 'Sforzo non indicato']];
+  return `<details class="weekly-design-section" id="${id}" ${$('#' + id)?.open ? 'open' : ''}>
+    <summary>Sforzo previsto</summary>
+    ${Object.values(effort).some(Boolean) ? `<ul class="chart-values effort-rows">${bands.map(([key, label]) =>
+      `<li><span>${label}</span><strong>${fmt.format(effort[key])} serie</strong></li>`).join('')}</ul>
+      <small>RIR indica le ripetizioni in riserva. Per raggruppare le serie con RPE, FitLog usa la convenzione RIR = 10 − RPE.</small>` :
+      empty('Nessuna serie di lavoro da analizzare.')}</details>`;
+}
+
+function workoutDesignIssues(issues, fallback) {
+  return issues.length ? `<ul class="design-issues">${issues.map(({ level, message, workout, weekday }) =>
+    `<li><strong>${level === 'error' ? 'Da correggere' : 'Da valutare'}</strong> · ${esc(message)}
+    ${weekday === undefined ? '' : `<small>${weekdays[weekday]}${workout ? ` · ${esc(workout.name)}` : ''}</small>`}
+    ${workout?.sourceRoutineId ? button('Dettagli', 'edit-routine', workout.sourceRoutineId) : ''}</li>`).join('')}</ul>` : empty(fallback);
+}
+
+function weeklyDesignSettings(settings) {
+  return `<details class="weekly-design-section" id="weekly-design-settings" ${$('#weekly-design-settings')?.open ? 'open' : ''}>
+    <summary>Criteri personali</summary>
+    <form class="stack" id="weekly-design-form">
+      <div class="fields">
+        <div class="criterion-field">
+          ${numeric('Intervallo minimo (giorni)', 'minRecoveryDays', settings.minRecoveryDays, 1, 1, 7)}
+          <small>Inserisci quanti giorni vuoi lasciare tra due stimoli sullo stesso muscolo, anche indiretti. FitLog segnala gli intervalli più brevi. Con 2 giorni, lunedì–martedì genera un avviso e lunedì–mercoledì rispetta il criterio.</small>
+        </div>
+        <div class="criterion-field">
+          ${numeric('Tempo disponibile a seduta (min)', 'maxSessionMinutes', settings.maxSessionMinutes, 1, 1)}
+          <small>Inserisci i minuti che hai a disposizione per una seduta. FitLog confronta il limite con la durata stimata e segnala se potresti superarlo.</small>
+        </div>
+      </div>
+      <small>Lascia vuoto un campo per disattivare il relativo controllo. Le soglie per muscolo usano la somma di serie dirette ed equivalenti indirette.</small>
+      <div class="weekly-muscle-settings">${Object.entries(muscleGroups).map(([key, label]) => {
+        const criteria = settings.muscles[key];
+        const expanded = $('#weekly-muscle-' + key)?.open;
+        const target = criteria?.min != null || criteria?.max != null ? ' · Soglia impostata' : '';
+        return `<details id="weekly-muscle-${key}" ${expanded ? 'open' : ''}>
+          <summary>${label}${criteria?.priority ? ' · Priorità' : ''}${target}</summary>
+          <div class="fields">
+            <div class="criterion-field">${numeric('Minimo settimanale', `min-${key}`, criteria?.min)}
+              <small>Inserisci il numero minimo di serie che vuoi programmare per questo muscolo. FitLog segnala se il totale della settimana è sotto la soglia.</small>
+            </div>
+            <div class="criterion-field">${numeric('Massimo settimanale', `max-${key}`, criteria?.max)}
+              <small>Inserisci il numero massimo di serie che vuoi programmare per questo muscolo. FitLog segnala se il totale della settimana supera la soglia.</small>
+            </div>
+          </div>
+          <label class="design-priority-check"><input type="checkbox" name="priority-${key}" ${criteria?.priority ? 'checked' : ''}> Muscolo prioritario</label>
+          <small>Spunta la casella se vuoi dare priorità a questo muscolo. FitLog mostra dove compare il primo esercizio diretto in ogni seduta e segnala se manca lavoro diretto.</small>
+        </details>`;
+      }).join('')}</div>
+      <div><button type="submit">Salva criteri</button></div>
+    </form>
+  </details>`;
+}
+
+function workoutWeekScore(analysis, settings) {
+  const weights = state.workoutPlanning.weights;
+  const result = scoreWorkoutWeek(analysis, settings, weights);
+  return `<details id="workout-week-score" class="weekly-design-section" ${$('#workout-week-score')?.open ? 'open' : ''}>
+    <summary>Punteggio del programma${result.score !== null ? ` · ${result.score}/100${result.partial ? ' (parziale)' : ''}` : ''}</summary>
+    <p class="muted"><small>Il punteggio da 0 a 100 indica quanto le sedute pianificate rispettano i tuoi criteri personali. Inserisci un peso da 0 a 10 per ciascun criterio. Un peso più alto conta di più nella media e 0 disattiva il criterio. Se mancano dati o soglie per un criterio attivo, FitLog lo esclude dalla media e indica che il punteggio è parziale.</small></p>
+    ${result.score === null ? empty('Nessun criterio valutabile con i dati disponibili.') : ''}
+    <form class="stack" id="workout-score-form">
+      <div class="fields">${result.criteria.map(({ key, value, weight }) => `<div>
+        ${numeric(scoreCriteria[key], key, weight, 0, 1, 10)}
+        <small>${weight === 0 ? 'Disattivato' : value === null ? 'Dati insufficienti o criterio senza soglia' : `${Math.round(value * 100)}/100`}</small>
+      </div>`).join('')}</div>
+      <div><button type="submit">Salva pesi del punteggio</button></div>
+    </form>
+  </details>`;
+}
+
+function progressionPanel() {
+  const eligible = state.routines.filter(workout => workout.exercises.some(row => row.metric === 'load'));
+  const workout = eligible.find(row => row.id === progressionRoutineId) ?? eligible[0];
+  if (!workout) return empty('Crea una scheda con esercizi a carico per pianificare la progressione.');
+  const targets = state.workoutPlanning.targets.flatMap(target => {
+    const routine = eligible.find(row => row.id === target.routineId);
+    const exercise = routine?.exercises.find(row => row.id === target.exerciseId && row.metric === 'load');
+    return exercise ? [{ target, routine, exercise }] : [];
+  });
+  return `<form id="progression-target-form" class="stack">
+    <div class="fields">
+      <label>Scheda <select name="routine" data-progression-routine>${options(Object.fromEntries(eligible.map(row => [row.id, row.name])), workout.id)}</select></label>
+      <label>Esercizio <select name="exercise" required><option value="">Scegli esercizio</option>
+        ${workout.exercises.filter(row => row.metric === 'load').map((exercise, index) => `<option value="${esc(exercise.id)}">${index + 1}. ${esc(exerciseName(exercise))}</option>`).join('')}</select></label>
+      ${required(numeric('Ripetizioni minime', 'min', 8, 1, 1))}
+      ${required(numeric('Ripetizioni obiettivo', 'max', 12, 1, 1))}
+      ${required(numeric('Incremento (kg)', 'increment', 2.5, .01, .01))}
+      ${numeric('RIR minimo (facoltativo)', 'minRir', '', 0, .5, 10)}
+    </div><div><button type="submit">Salva obiettivo</button></div>
+  </form>
+  <div class="stack">${targets.map(({ target, routine, exercise }) => {
+    const review = progressionReview(target, exercise, state.workouts);
+    const messages = { missing: 'Serve una sessione confrontabile e il carico previsto per ogni serie.',
+      different: 'L’ultima sessione ha carichi o numero di serie diversi dalla scheda.',
+      continue: `${review.reached} su ${review.total} serie hanno raggiunto l’obiettivo. Mantieni il carico e punta alle ripetizioni obiettivo.`,
+      ready: `Obiettivo raggiunto. Carichi proposti per serie: ${review.proposal?.map(load => fmt.format(load) + ' kg').join(' / ')}.` };
+    return `<div class="entry"><div class="card-menu-heading"><div><strong>${esc(exercise.name)}</strong><small> · ${esc(routine.name)}</small></div>
+      ${actionMenu('obiettivo', button('Modifica', 'edit-progression-target', target.id), button('Rimuovi', 'delete-progression-target', target.id, 'danger'))}</div>
+      <small>${target.min}–${target.max} rip. · incremento ${fmt.format(target.increment)} kg${target.minRir === null ? '' : ` · RIR minimo ${fmt.format(target.minRir)}`}</small>
+      ${review.latest ? `<p>Ultima sessione confrontata · ${dateLabel(review.latest.workout.date)}<br>
+        <small>${review.latest.sets.map(set => `${esc(setSummary(set, 'load'))}${set.done === false ? ' (non eseguita)' : ''}`).join(' / ') || 'Nessuna serie di lavoro'}</small></p>` : ''}
+      <p>${messages[review.status]}</p>
+      ${review.recent.length > 1 ? `<details><summary>Prestazioni recenti</summary><ul class="chart-values">${review.recent.map(entry =>
+        `<li><span>${dateLabel(entry.workout.date)}</span><strong>${entry.sets.filter(set => set.done !== false)
+          .map(set => esc(setSummary(set, 'load'))).join(' / ') || '—'}</strong></li>`).join('')}</ul></details>` : ''}
+      ${review.status === 'ready' ? button('Applica alla scheda', 'apply-progression', target.id, '') : ''}</div>`;
+  }).join('')}</div>`;
+}
+
+function comparisonChoices() {
+  return new Map([
+    ...state.routines.map(row => ['r:' + row.id, { workout: row, label: `${row.name} · Attuale` }]),
+    ...state.workoutPlanning.versions.map(row => ['v:' + row.id, { ...row.snapshot, label: `${row.snapshot.workout.name} · ${row.name}` }])
+  ]);
+}
+
+function workoutComparison(leftKey, rightKey) {
+  const choices = comparisonChoices();
+  const left = choices.get(leftKey);
+  const right = choices.get(rightKey);
+  if (!left || !right) return empty('Seleziona due schede o versioni da confrontare.');
+  if (leftKey === rightKey) return empty('Scegli due elementi diversi.');
+  const summarize = ({ workout, profiles }) => analyzeWorkoutDesign(workout, workoutExerciseGroups(workout),
+    new Map((profiles ?? workoutCatalog()).map(row => [row.id, row])));
+  const a = summarize(left);
+  const b = summarize(right);
+  const delta = value => `${value > 0 ? '+' : ''}${fmt.format(value)}`;
+  const duration = stats => stats.durationHigh ?
+    `${Math.ceil(stats.durationLow / 60)}–${Math.ceil(stats.durationHigh / 60)} min${stats.missingDuration ? ' (parziale)' : ''}` : '—';
+  const muscles = new Set([...a.muscles, ...b.muscles].map(row => row.key));
+  const muscleValue = (stats, key) => {
+    const row = stats.muscles.find(row => row.key === key);
+    return `${fmt.format(row?.direct ?? 0)} dir. · ${fmt.format(row?.indirect ?? 0)} ind.`;
+  };
+  const efforts = [plannedEffort(left.workout), plannedEffort(right.workout)];
+  const changes = compareWorkoutExercises(left.workout, right.workout);
+  const rows = [
+    ['Tipologia', left.workout.type, right.workout.type],
+    ['Tonnellaggio', `${fmt.format(a.tonnage)} kg`, `${fmt.format(b.tonnage)} kg (${delta(b.tonnage - a.tonnage)} kg)`],
+    ['Serie di lavoro', fmt.format(a.sets), `${fmt.format(b.sets)} (${delta(b.sets - a.sets)})`],
+    ['Serie senza profilo', fmt.format(a.unassigned), fmt.format(b.unassigned)],
+    ['Durata stimata', duration(a), duration(b)],
+    ...[['nearLimit', 'RIR 0–1'], ['demanding', 'RIR oltre 1 fino a 3'], ['moderate', 'RIR oltre 3'],
+      ['missing', 'Sforzo non indicato']].map(([key, label]) => [label, ...efforts.map(effort => fmt.format(effort[key]))]),
+    ...[...muscles].map(key => [muscleGroups[key], muscleValue(a, key), muscleValue(b, key)])
+  ];
+  return `<div class="workout-comparison-table"><table><thead><tr><th scope="col">Misura</th><th scope="col">${esc(left.label)}</th><th scope="col">${esc(right.label)}</th></tr></thead>
+    <tbody>${rows.map(([label, first, second]) => `<tr><th scope="row">${esc(label)}</th><td>${esc(first)}</td><td>${esc(second)}</td></tr>`).join('')}</tbody></table></div>
+    ${changes.length ? `<ul>${changes.map(change => `<li>${change.kind} · ${esc(change.name)}</li>`).join('')}</ul>` : empty('Gli esercizi, l’ordine e le relative impostazioni coincidono.')}`;
+}
+
+function workoutPlanningPanel() {
+  const open = selector => $(selector)?.open ? 'open' : '';
+  const choices = { '': 'Scegli', ...Object.fromEntries([...comparisonChoices()].map(([key, row]) => [key, row.label])) };
+  const left = $('#compare-workout-left')?.value ?? '';
+  const right = $('#compare-workout-right')?.value ?? '';
+  return `<details class="card" id="workout-planning" ${open('#workout-planning')}>
+    <summary class="card-disclosure-title">Pianificazione e confronto</summary>
+    <details class="weekly-design-section" id="progression-planner" ${open('#progression-planner')}><summary>Progressione</summary>
+      <p class="muted">Quando tutte le serie raggiungono il limite alto con il carico pianificato, FitLog propone l’incremento. Se applichi la proposta, le ripetizioni ripartono dal limite basso.</p>
+      ${progressionPanel()}</details>
+    <details class="weekly-design-section" id="workout-comparison" ${open('#workout-comparison')}><summary>Confronta schede e versioni</summary>
+      <p class="muted">Per salvare una versione, apri Dettagli di una scheda e scegli Salva versione dal menu ⋯.</p>
+      <div class="fields"><label>Prima scheda <select id="compare-workout-left">${options(choices, left)}</select></label>
+        <label>Seconda scheda <select id="compare-workout-right">${options(choices, right)}</select></label></div>
+      <div id="workout-comparison-result">${workoutComparison(left, right)}</div>
+      ${state.workoutPlanning.versions.length ? `<details><summary>Versioni salvate</summary><ul class="chart-values">
+        ${state.workoutPlanning.versions.map(row => `<li><span>${esc(row.snapshot.workout.name)} · ${esc(row.name)} · ${dateLabel(row.date)}</span>
+          ${button('Elimina', 'delete-workout-version', row.id, 'danger')}</li>`).join('')}</ul></details>` : ''}
+    </details>
+  </details>`;
+}
+
+function weeklyDesignAnalysis() {
+  const settings = state.designSettings;
+  const catalog = new Map(workoutCatalog().map(entry => [entry.id, entry]));
+  const routines = new Map(state.routines.map(row => [row.id, { ...row, sourceRoutineId: row.id }]));
+  const analysis = analyzeWorkoutWeek(state.workoutProgram, routines, catalog, workoutExerciseGroups, settings);
+  const shortDay = day => weekdays[day].slice(0, 3);
+  const gapLabel = gap => `${shortDay(gap.from)} → ${shortDay(gap.to)} · ${gap.days} ${gap.days === 1 ? 'giorno' : 'giorni'}`;
+  const muscleRows = analysis.muscles.map(row => {
+    const min = row.limits?.min;
+    const max = row.limits?.max;
+    const threshold = min != null || max != null ? ` · Soglia ${min == null ? '' : `min ${fmt.format(min)}`}${min != null && max != null ? ' / ' : ''}${max == null ? '' : `max ${fmt.format(max)}`}` : '';
+    const status = analysis.unassigned ? ' (sulle serie con profilo)' : '';
+    return `<li><strong>${muscleGroups[row.key]}</strong>${row.limits?.priority ? ' · Priorità' : ''}
+      <small>${fmt.format(row.direct)} dirette · ${fmt.format(row.indirect)} equivalenti indirette · ${fmt.format(row.total)} totali${threshold}</small>
+      ${row.outside ? `<small class="design-warning">${row.outside === 'below' ? 'Sotto il minimo' : 'Sopra il massimo'}${status}</small>` : ''}
+      <small>Lavoro diretto · ${row.directDays.length ? `${row.directDays.length} gg · ${row.directDays.map(shortDay).join(', ')}` : '0 gg'}</small>
+      <small>Solo indiretto · ${row.indirectDays.length ? `${row.indirectDays.length} gg · ${row.indirectDays.map(shortDay).join(', ')}` : '0 gg'}</small>
+      ${row.gaps.length ? `<small>Intervalli · ${row.gaps.map(gapLabel).join(' / ')}</small>` : ''}
+      ${row.closeGaps.length ? `<small class="design-warning">Intervallo sotto il minimo · ${row.closeGaps.map(gapLabel).join(' / ')}</small>` : ''}
+      ${row.limits?.priority ? row.directStimuli.length ?
+        `<small>Primo esercizio diretto per seduta · ${row.directStimuli.map(({ weekday, workout, position }) =>
+          `${shortDay(weekday)} ${esc(workout)} (#${position})`).join(' / ')}</small>` :
+        '<small class="design-warning">Priorità senza lavoro diretto nel programma.</small>' : ''}
+    </li>`;
+  }).join('');
+  return `<details class="weekly-design-section" id="weekly-design-analysis" ${$('#weekly-design-analysis')?.open ? 'open' : ''}>
+    <summary>Analisi del programma settimanale</summary>
+    <p class="muted">Analisi delle schede assegnate da lunedì a domenica. Gli intervalli considerano il calendario, compreso il passaggio alla settimana successiva.</p>
+    ${weeklyDesignSettings(settings)}
+    ${analysis.sessions ? `<p><strong>${analysis.sessions} sedute pianificate</strong></p>` : empty('Assegna almeno una scheda per analizzare la settimana.')}
+    ${analysis.unassigned ? empty(`${fmt.format(analysis.unassigned)} serie senza profilo muscolare. Frequenza e volume sono parziali.`) : ''}
+    ${muscleRows ? `<details class="weekly-design-section" id="weekly-design-muscles" ${$('#weekly-design-muscles')?.open ? 'open' : ''}>
+      <summary>Muscoli, frequenza e recupero</summary>
+      <ul class="muscle-volume-list weekly-muscle-list">${muscleRows}</ul>
+    </details>` : ''}
+    ${workoutEffortSummary(analysis.effort, 'weekly-effort')}
+    <h3>Validazione del programma</h3>${workoutDesignIssues(analysis.issues, analysis.sessions ? 'Nessuna segnalazione per le schede assegnate.' : 'Nessuna scheda da validare.')}
+    ${workoutWeekScore(analysis, settings)}
+  </details>`;
+}
+
 function workoutProgram() {
   const assignment = $('#program-assignment');
   const selectedRoutine = assignment?.querySelector('select')?.value ?? '';
   const selected = weekday(programDate);
   const routines = new Map(state.routines.map(item => [item.id, item]));
-  const slots = state.workoutProgram.filter(slot => slot.weekday === selected && routines.has(slot.routineId));
+  const slots = scheduledWorkouts(programDate);
   const past = programDate < day();
   return `<section class="card" id="workout-program">
     <div class="row"><div><h2>Programma settimanale</h2><small>Schede organizzate per giorno della settimana</small></div>
@@ -1131,7 +1498,7 @@ function workoutProgram() {
     ${weekdayGrid('Giorno del programma', 'pick-program-day', selected)}
     <h3>${weekdays[selected]} · ${dateLabel(programDate)}</h3>
     ${slots.length ? slots.map(slot => {
-      const template = routines.get(slot.routineId);
+      const template = slot.template;
       const logged = state.workouts.find(item => item.programSlot === slot.id && item.date === programDate);
       const draft = state.draft?.programSlot === slot.id && state.draft.date === programDate;
       const logPast = past && !logged && !draft;
@@ -1149,6 +1516,7 @@ function workoutProgram() {
       <label>Scheda <select name="routine" required>${options(Object.fromEntries([['', 'Scegli una scheda'], ...state.routines.map(item =>
         [item.id, item.name])]), selectedRoutine)}</select></label><button type="submit">Assegna al giorno</button></form>` : ''}
     ${button('Crea e assegna una scheda', 'new-program-routine')}</details>
+    ${weeklyDesignAnalysis()}
   </section>`;
 }
 
@@ -1946,8 +2314,12 @@ const infoSections = [
     ['Allenamento in corso', 'Le icone Pausa e Riprendi sono accanto al cronometro. La lista con doppia spunta, in basso a destra nel riepilogo, segna come eseguite tutte le serie rimanenti dopo la conferma. Dopo la conferma, nello stesso punto compare la freccia di annullamento. Toccala per annullare il completamento in blocco e conservare le spunte manuali. Gli esercizi saltati conservano le spunte già registrate. Nel menu ⋯ del riepilogo trovi Salva allenamento, Modifica, Indietro e Scarta bozza. Applica modifiche ti riporta al riepilogo. Usa Riprendi dall’elenco per ritrovare la sessione in corso.'],
     ['Guida alle serie', 'Durante l’allenamento FitLog evidenzia l’esercizio e la serie correnti. Per scegliere un’altra serie ancora da fare, apri la card dell’esercizio e tocca la sua riga. Usa il cerchio a destra per segnare la serie come eseguita o togliere la spunta. Quando completi la serie corrente, la guida torna alla prima serie ancora da fare, alternando gli esercizi nelle superserie. Se la guida passa a un altro esercizio, porta in vista il suo titolo e chiude la card precedente se tutte le sue serie sono eseguite.', 'Se hai impostato un recupero, la spunta avvia il conto alla rovescia accanto all’icona del timer. Puoi avviarlo anche toccando l’icona.', 'Salta o Ripristina è a destra del nome anche quando la card è chiusa. A card aperta, l’icona è sotto il timer oppure in alto a destra se l’esercizio è senza recupero. Salta esercizio chiude la card e porta in vista il prossimo esercizio da fare. Le serie già spuntate continuano a contare. La serie corrente, le spunte e i salti si conservano nella bozza. Al salvataggio, volume e record usano solo le serie spuntate con dati registrati.'],
     ['Registrare una sessione passata', 'Usa Registra a posteriori oppure seleziona un giorno passato nel Programma settimanale. Per una scheda ancora da registrare, il pulsante Registra sessione si trova sotto il nome e il riepilogo. Nel menu ⋯ dell’anteprima scegli Modifica per inserire i dati senza avviare il cronometro.'],
-    ['Schede e programma', 'Nel menu ⋯ della card Schede trovi Nuova scheda e Importa scheda o programma. Dal menu ⋯ di una singola scheda, Dettagli apre la sua anteprima. Da lì puoi scegliere Inizia allenamento per usarla oppure Modifica nel menu ⋯ per aggiornare la scheda salvata.', 'Nel Programma settimanale seleziona il giorno e apri Assegna una scheda con la freccia. Puoi assegnare più schede allo stesso giorno e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente. Le sessioni sono legate alla data scelta.'],
-    ['Esercizi e serie', 'Tocca il nome dell’esercizio o la freccia per aprire o chiudere la card. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Dal menu ⋯ puoi mostrare o nascondere RPE. I valori già inseriti si conservano.', 'Nel menu ⋯ scegli Imposta superserie, seleziona un altro esercizio della scheda e premi Collega esercizi. Puoi cambiare o rimuovere il collegamento da entrambi gli esercizi.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
+    ['Schede e programma', 'Nel menu ⋯ della card Schede trovi Progettazione schede e Importa scheda o programma. Dal menu ⋯ di una singola scheda, Dettagli apre la sua anteprima. Da lì puoi scegliere Inizia allenamento per usarla oppure Modifica nel menu ⋯ per aggiornare la scheda salvata.', 'Nel Programma settimanale seleziona il giorno e apri Assegna una scheda con la freccia. Puoi assegnare più schede allo stesso giorno e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente. Le sessioni sono legate alla data scelta.'],
+    ['Progettazione schede', 'Da Allenamenti, apri il menu ⋯ di Schede e scegli Progettazione schede. Cerca per nome, attrezzatura o muscolo nel Catalogo esercizi, oppure crea un esercizio personalizzato. Se hai già una scheda, apri Dettagli e scegli Modifica dal menu ⋯. Nell’editor apri Collega esercizi al catalogo e scegli la voce corrispondente per ciascun esercizio. FitLog suggerisce ogni voce che condivide almeno una parola di tre o più caratteri con il nome dell’esercizio, anche nei sinonimi. Le corrispondenze esatte compaiono per prime. Puoi usare anche il campo Profilo muscolare nella singola card. Salva la scheda per conservare i collegamenti. Su desktop trovi l’editor a sinistra e catalogo e analisi a destra.', 'Analisi della seduta mostra il tonnellaggio delle serie di lavoro, il numero di serie, la durata stimata e il volume per muscolo. Le serie dirette valgono una serie per muscolo primario. Per i secondari il calcolo applica le frazioni del profilo. Le serie di riscaldamento contano nella durata. Il backup include gli esercizi personalizzati e i collegamenti al catalogo.'],
+    ['Trasferire una scheda su un altro dispositivo', 'Premi Esporta scheda JSON dall’editor o dal menu ⋯ di una scheda salvata. Copia il file sullo smartphone e, in Allenamenti → Schede → ⋯, scegli Importa scheda o programma. Dopo l’anteprima, conferma l’importazione. Il file conserva esercizi, serie, recuperi, superserie, sforzo e profili muscolari. Si importa come singola scheda, pronta da assegnare al giorno che preferisci.'],
+    ['Analisi del programma settimanale', 'Apri la voce sotto Assegna una scheda in Allenamenti. Per ogni muscolo vedi le serie dirette ed equivalenti indirette, i giorni con lavoro diretto o solo indiretto e gli intervalli tra gli stimoli, incluso il passaggio da domenica a lunedì. L’analisi usa le schede pianificate.', 'In Criteri personali puoi impostare l’intervallo minimo in giorni, il tempo disponibile per seduta, le soglie settimanali e le priorità muscolari. Per i muscoli prioritari vedi dove compare il primo esercizio diretto in ogni seduta. L’intervallo minimo è il numero di giorni che vuoi lasciare tra due allenamenti programmati che coinvolgono lo stesso muscolo, anche indirettamente. Se imposti 2 giorni e alleni i pettorali lunedì e martedì, FitLog segnala che l’intervallo è di 1 giorno. Da lunedì a mercoledì passano 2 giorni e il criterio è rispettato. Il controllo vale anche tra domenica e lunedì. Lascia vuoto il campo per disattivarlo.', 'Dal menu ⋯ di un esercizio scegli Mostra RIR / RPE e inserisci una sola misura per serie. La distribuzione dello sforzo include una voce per le serie senza valore. Validazione indica i dati mancanti e i possibili problemi di pianificazione.'],
+    ['Pianificazione e confronto', 'In Allenamenti apri Pianificazione e confronto. In Progressione imposta per ogni esercizio a carico un intervallo di ripetizioni, un incremento e, se vuoi, il RIR minimo. FitLog consulta lo storico e propone un aumento quando tutte le serie raggiungono il limite alto con il carico della scheda. Applica la proposta solo se vuoi aggiornare la scheda attuale.', 'In Dettagli di una scheda, scegli Salva versione dal menu ⋯ per salvare una copia della scheda con i profili usati. In Confronta schede e versioni scegli due elementi per leggere le differenze. Nell’Analisi del programma settimanale, Punteggio del programma riassume i criteri che hai impostato. Il peso zero esclude un criterio e la dicitura Parziale indica dati insufficienti.'],
+    ['Esercizi e serie', 'Tocca il nome dell’esercizio o la freccia per aprire o chiudere la card. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Dal menu ⋯ puoi mostrare o nascondere RIR / RPE. I valori già inseriti si conservano.', 'Nel menu ⋯ scegli Imposta superserie, seleziona un altro esercizio della scheda e premi Collega esercizi. Puoi cambiare o rimuovere il collegamento da entrambi gli esercizi.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
     ['Recuperi e timer', 'Imposta i secondi di recupero nell’esercizio e usa l’icona del cronometro per avviarli. Il Timer in alto offre cronometro, conto alla rovescia e intervalli lavoro/pausa, con avvio, pausa e azzeramento. Gli avvisi a schermo bloccato dipendono dal browser e dal dispositivo.'],
     ['Superserie', 'I due esercizi collegati compaiono uno sotto l’altro in un unico blocco Superserie, sia nella scheda sia durante l’allenamento. Ogni esercizio ha la propria freccia e il proprio menu ⋯. Le serie e il volume si registrano per ciascun esercizio. Rimuovendo il collegamento, gli esercizi tornano nel loro ordine originale.'],
     ['Storico', 'Tocca la freccia a sinistra di Storico per aprirlo, filtrare per tipologia e sfogliare dieci voci per pagina. Dal menu ⋯ della sessione scegli Dettagli per consultarla. Nel menu ⋯ dei Dettagli trovi Modifica e Indietro. Dall’elenco puoi anche duplicare la sessione, crearne una scheda oppure eliminarla.'],
@@ -1978,7 +2350,7 @@ const infoSections = [
     ['Esportazione ICS', 'Nel menu di un appuntamento scegli Esporta ICS per scaricare il file. Aprilo con il calendario del telefono o del computer per importare l’evento nella relativa applicazione.']],
   ['dati', 'Dati', 'Salva, esporta e ripristina una copia del diario.',
     ['Personalizza interfaccia', 'In Dati → Personalizza interfaccia scegli quali sezioni tenere nella barra inferiore e quali card mostrare in Oggi. Ritrovi le sezioni nascoste sotto Altro. Le preferenze sono incluse nel backup JSON.'],
-    ['Backup JSON', 'Premi Backup JSON per scaricare una copia completa. Include schede e sessioni di allenamento, eventuale bozza e timer, programma settimanale, pesate, dati GPS con dislivello e profilo altimetrico quando disponibili, diario alimentare, piano settimanale e personalizzato, tipologie e assegnazioni delle giornate, preferiti, lista della spesa con spunte e voci ricorrenti, quantità risolte e appuntamenti.'],
+    ['Backup JSON', 'Premi Backup JSON per scaricare una copia completa. Include schede e sessioni di allenamento, catalogo esercizi personalizzato, criteri e pesi di progettazione, obiettivi di progressione, versioni, eventuale bozza e timer, programma settimanale, pesate, dati GPS con dislivello e profilo altimetrico quando disponibili, diario alimentare, piano settimanale e personalizzato, tipologie e assegnazioni delle giornate, preferiti, lista della spesa con spunte e voci ricorrenti, quantità risolte e appuntamenti.'],
     ['Ripristino', 'In Ripristina da backup scegli un file JSON creato da FitLog. Dopo la conferma il file sostituisce i dati locali. Puoi usarlo anche per trasferire il diario a un altro browser o dispositivo. Conserva una copia su un percorso che saprai ritrovare.'],
     ['Esportazione CSV', 'Usa Esporta CSV per consultare i dati registrati in un foglio di calcolo. Per il ripristino completo del diario usa il backup JSON.'],
     ['Promemoria di backup', 'In Dati → Promemoria backup scegli Settimanale (7 giorni), Mensile (30 giorni) o Disattivato e salva l’impostazione. La frequenza scelta viene conservata nel backup.',
@@ -1998,6 +2370,36 @@ function download(filename, contents, type) {
   const anchor = Object.assign(document.createElement('a'), { href: url, download: filename });
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportRoutine(workout) {
+  const error = workoutError(workout);
+  if (error) return notify(error);
+  const catalog = new Map(workoutCatalog().map(entry => [entry.id, entry]));
+  const document = JSON.stringify(makeRoutineExport(workout, catalog), null, 2);
+  try {
+    parseImport(document, 'workout-routine');
+  } catch (error) {
+    return notify(error.message);
+  }
+  const name = catalogSearchKey(workout.name).replaceAll(' ', '-').slice(0, 80) || 'allenamento';
+  return download(`fitlog-scheda-${name}.json`, document, 'application/json');
+}
+
+function importExerciseProfile(profile, catalog) {
+  if (!profile) return {};
+  const signature = ({ name, equipment, metric, primary, secondary, aliases }) => JSON.stringify([
+    name, equipment, metric, [...primary].sort(), Object.entries(secondary).sort(), [...aliases].sort()
+  ]);
+  const match = catalog.find(entry => signature(entry) === signature(profile));
+  if (match) return { catalogId: match.id };
+  const { name, equipment, metric, primary, secondary, aliases } = profile;
+  const catalogId = profile.id.startsWith('custom-') && !catalog.some(entry => entry.id === profile.id) ?
+    profile.id : 'custom-' + id();
+  const entry = { id: catalogId, name, equipment, metric, primary, secondary, aliases };
+  state.exerciseCatalog.push(entry);
+  catalog.push(entry);
+  return { catalogId };
 }
 
 const normalizeName = name => name.trim().toLocaleLowerCase('it-IT');
@@ -2064,7 +2466,8 @@ function previewRoutine(data, warning) {
       ${exercise.superset ? ` · Superserie ${esc(exercise.superset)}` : ''}</p>
       ${exercise.sets.length ? `<ol class="meal-items">${exercise.sets.map(set => {
         const values = [importNumber(set.loadKg, 'kg'), importNumber(set.reps, 'rip.'), importNumber(set.durationSeconds, 's'),
-          importNumber(set.distanceKm, 'km')].filter(Boolean);
+          importNumber(set.distanceKm, 'km'), set.rir == null ? '' : `RIR ${fmt.format(set.rir)}`,
+          set.rpe == null ? '' : `RPE ${fmt.format(set.rpe)}`].filter(Boolean);
         return `<li>${set.kind} · ${values.length ? values.join(' · ') : 'Valori da inserire'}</li>`;
       }).join('')}</ol>` : empty('Nessuna serie specificata.')}</section>`).join('')}`;
 }
@@ -2156,6 +2559,7 @@ function saveImportedFile(draft, date) {
   }
   const imported = new Map();
   let assignments = 0;
+  const catalog = workoutCatalog();
   for (const { day, routines } of draft.data) {
     for (const source of routines) {
       const signature = JSON.stringify(source);
@@ -2163,8 +2567,10 @@ function saveImportedFile(draft, date) {
         const { name, type, note, rounds, circuitEntry, exercises } = source;
         const routine = { ...baseWorkout(), name, type, note, rounds: rounds ?? 0, circuitEntry: circuitEntry ?? 'total',
           exercises: exercises.map(exercise => ({ id: id(), name: exercise.name, metric: exercise.metric, group: exercise.superset,
+            ...importExerciseProfile(exercise.profile, catalog),
             rest: exercise.restSeconds ?? 0, sets: exercise.sets.map(set => ({ ...baseSet(), load: set.loadKg ?? '',
-              reps: set.reps ?? '', seconds: set.durationSeconds ?? '', distance: set.distanceKm ?? '', kind: set.kind })) })) };
+              reps: set.reps ?? '', seconds: set.durationSeconds ?? '', distance: set.distanceKm ?? '', kind: set.kind,
+              rir: set.rir ?? '', rpe: set.rpe ?? '' })) })) };
         imported.set(signature, routine.id);
         migrateSupersets(routine);
         state.routines.push(routine);
@@ -2559,12 +2965,12 @@ view.addEventListener('click', async event => {
       return state.draft && showWorkoutOverview(state.draft, 'active');
     case 'start-routine': {
       if (!template) return;
-      return showWorkoutOverview(draftFrom(template), 'planned');
+      return showWorkoutOverview(draftFromRoutine(template), 'planned');
     }
     case 'begin-preview-workout': {
       if (!sessionPreview || !['planned', 'routine'].includes(sessionPreview.kind)) return;
       if (state.draft) return notify('Salva o scarta la sessione in corso prima di iniziarne un’altra.');
-      const draft = sessionPreview.kind === 'routine' ? draftFrom(sessionPreview.item) : sessionPreview.item;
+      const draft = sessionPreview.kind === 'routine' ? draftFromRoutine(sessionPreview.item) : sessionPreview.item;
       draft.started = Date.now();
       draft.workoutProgress = [];
       state.draft = draft;
@@ -2691,15 +3097,59 @@ view.addEventListener('click', async event => {
       render();
       return view.querySelector(`[data-action="pick-program-day"][data-key="${key}"]`)?.focus();
     case 'start-program-slot': {
-      const slot = state.workoutProgram.find(row => row.id === key);
-      const scheduled = state.routines.find(row => row.id === slot?.routineId);
-      if (!scheduled || programDate > day() || slot.weekday !== weekday(programDate)) return;
+      const slot = scheduledWorkouts(programDate).find(row => row.id === key);
+      if (!slot || programDate > day()) return;
       if (state.workouts.some(row => row.programSlot === key && row.date === programDate)) return;
-      const draft = draftFrom(scheduled);
+      const draft = draftFromRoutine(slot.template);
       draft.date = programDate;
       draft.programSlot = key;
       return showWorkoutOverview(draft, programDate < day() ? 'past' : 'planned');
     }
+    case 'edit-progression-target': {
+      const target = state.workoutPlanning.targets.find(row => row.id === key);
+      if (!target) return;
+      progressionRoutineId = target.routineId;
+      render();
+      const form = $('#progression-target-form');
+      for (const [name, value] of Object.entries({ exercise: target.exerciseId, min: target.min, max: target.max,
+        increment: target.increment, minRir: target.minRir ?? '' })) form.elements[name].value = value;
+      return form.elements.exercise.focus();
+    }
+    case 'delete-progression-target':
+      if (!await confirmAction(trigger, 'Rimuovere l’obiettivo?', 'Rimuovi', 'La scheda e le sessioni registrate restano disponibili.')) return;
+      remove(state.workoutPlanning.targets, key);
+      return saveAndRender('Obiettivo rimosso.');
+    case 'apply-progression': {
+      const target = state.workoutPlanning.targets.find(row => row.id === key);
+      const source = state.routines.find(row => row.id === target?.routineId);
+      const exercise = source?.exercises.find(row => row.id === target.exerciseId && row.metric === 'load');
+      if (!exercise) return;
+      const review = progressionReview(target, exercise, state.workouts);
+      if (review.status !== 'ready') return;
+      if (!await confirmAction(trigger, 'Applicare la progressione?', 'Applica alla scheda',
+        `Il nuovo carico sarà salvato nella scheda attuale e le ripetizioni torneranno a ${target.min}. Versioni e sessioni registrate conservano i loro dati.`)) return;
+      exercise.sets.filter(set => set.kind !== 'Riscaldamento').forEach((set, index) => {
+        set.load = review.proposal[index];
+        set.reps = target.min;
+      });
+      return saveAndRender('Progressione applicata alla scheda.');
+    }
+    case 'open-workout-version': {
+      if (sessionPreview?.kind !== 'routine') return;
+      const dialog = $('#workout-version-dialog');
+      if (!dialog || dialog.open) return;
+      const summary = trigger.closest('.action-menu')?.querySelector('summary');
+      dialog.querySelector('form').reset();
+      dialog.addEventListener('close', () => summary?.focus({ preventScroll: true }), { once: true });
+      return dialog.showModal();
+    }
+    case 'close-workout-version':
+      return $('#workout-version-dialog')?.close();
+    case 'delete-workout-version':
+      if (!await confirmAction(trigger, 'Eliminare la versione?', 'Elimina',
+        'La scheda attuale resta disponibile.')) return;
+      remove(state.workoutPlanning.versions, key);
+      return saveAndRender('Versione eliminata.');
     case 'remove-program-slot':
       if (!await confirmAction(trigger, 'Rimuovere la scheda dal programma?', 'Rimuovi',
         'La scheda resterà disponibile tra le schede salvate.')) return;
@@ -2744,7 +3194,10 @@ view.addEventListener('click', async event => {
         scheduled ? 'La scheda verrà rimossa anche dal programma settimanale.' :
           isRoutine ? 'La scheda verrà rimossa dalle schede salvate.' : 'La sessione verrà rimossa dallo storico e dai grafici.')) return;
       remove(action === 'delete-workout' ? state.workouts : state.routines, key);
-      if (action === 'delete-routine') state.workoutProgram = state.workoutProgram.filter(slot => slot.routineId !== key);
+      if (action === 'delete-routine') {
+        state.workoutProgram = state.workoutProgram.filter(slot => slot.routineId !== key);
+        state.workoutPlanning.targets = state.workoutPlanning.targets.filter(target => target.routineId !== key);
+      }
       return saveAndRender('Voce eliminata.');
     }
     case 'exercise-rest': {
@@ -2813,6 +3266,31 @@ view.addEventListener('click', async event => {
       if (!show || isSuperset) return menu?.focus({ preventScroll: true });
       (section?.querySelector('[name="rpe"]') ?? section?.querySelector('[data-action="add-set"]'))?.focus();
       return;
+    }
+    case 'add-catalog-exercise':
+    case 'create-catalog-exercise': {
+      if (!item || !trigger.closest('#workout-form [data-exercise-catalog]')) return;
+      if (action === 'add-catalog-exercise') {
+        const profile = workoutCatalog().find(entry => entry.id === key);
+        if (profile) addCatalogExercise(item, profile);
+        return;
+      }
+      const editor = trigger.closest('.custom-catalog-exercise');
+      const fieldValue = key => clean(editor.querySelector(`[data-catalog-field="${key}"]`).value);
+      const name = fieldValue('name');
+      if (!name) return notify('Inserisci il nome dell’esercizio.');
+      if (workoutCatalog().some(entry => catalogSearchKey(entry.name) === catalogSearchKey(name))) return notify('Esiste già un esercizio con questo nome.');
+      const selected = [...editor.querySelectorAll('[data-catalog-muscle]')].filter(field => field.value);
+      const primary = selected.filter(field => field.value === 'direct').map(field => field.dataset.catalogMuscle);
+      if (!primary.length) return notify('Seleziona almeno un muscolo con contributo diretto.');
+      const secondary = Object.fromEntries(selected.filter(field => field.value !== 'direct')
+        .map(field => [field.dataset.catalogMuscle, Number(field.value)]));
+      const profile = { id: 'custom-' + id(), name, equipment: fieldValue('equipment'), metric: fieldValue('metric'),
+        aliases: fieldValue('aliases').split(',').map(clean).filter(Boolean), primary, secondary };
+      state.exerciseCatalog.push(profile);
+      persist();
+      addCatalogExercise(item, profile);
+      return notify('Esercizio salvato nel catalogo.');
     }
     case 'add-exercise':
       item.exercises.push({ id: id(), name: '', group: '', rest: 0,
@@ -3002,6 +3480,11 @@ view.addEventListener('click', async event => {
         'La voce verrà rimossa dai preferiti e dalle ricette salvate.')) return;
       remove(state.favorites, key);
       return saveAndRender('Preferito eliminato.');
+    case 'export-routine': {
+      const source = key ? template : item;
+      if (source) return exportRoutine(source);
+      return;
+    }
     case 'export-json':
       return exportBackup();
     case 'export-csv': return exportCsv();
@@ -3026,8 +3509,19 @@ function readWorkoutInput(target) {
   }
   if (name === 'exercise-name') exercise.name = value;
   if (name === 'metric') exercise.metric = value;
+  if (name === 'catalog-id') {
+    if (value) exercise.catalogId = value;
+    else delete exercise.catalogId;
+  }
   if (name === 'rest') exercise.rest = Number(value);
-  if (set && ['load', 'reps', 'seconds', 'distance', 'rpe'].includes(name)) set[name] = number(value) ?? '';
+  if (set && ['load', 'reps', 'seconds', 'distance', 'rpe', 'rir'].includes(name)) {
+    set[name] = number(value) ?? '';
+    if (value !== '' && ['rpe', 'rir'].includes(name)) {
+      const other = name === 'rpe' ? 'rir' : 'rpe';
+      set[other] = '';
+      target.closest('[data-set]').querySelector(`[name="${other}"]`).value = '';
+    }
+  }
   if (name === 'kind') set.kind = value;
 }
 
@@ -3084,7 +3578,16 @@ function registeredFoodMatches(query) {
   return [...keys.values()].sort((a, b) => a.name.localeCompare(b.name, 'it'));
 }
 
+function refreshWorkoutDesign() {
+  const output = $('[data-design-stats]');
+  if (output) output.innerHTML = workoutDesignStats(activeWorkout(), new Map(workoutCatalog().map(entry => [entry.id, entry])));
+}
+
 view.addEventListener('input', ({ target }) => {
+  if (target.matches('[data-catalog-query]')) {
+    target.closest('[data-exercise-catalog]').querySelector('[data-catalog-results]').innerHTML = catalogResults(target.value);
+    return;
+  }
   if (target.matches('[data-food-query]')) {
     const query = normalizeName(target.value);
     const output = target.closest('[data-food-search]').querySelector('[data-food-results]');
@@ -3100,10 +3603,22 @@ view.addEventListener('input', ({ target }) => {
     return;
   }
   adjustFoodPortion(target);
-  if (target.closest('#workout-form') && target.matches('input:not([type=checkbox]), textarea')) readWorkoutInput(target);
+  if (target.closest('#workout-form') && target.matches('input[name]:not([type=checkbox]), textarea[name]')) {
+    readWorkoutInput(target);
+    refreshWorkoutDesign();
+  }
 });
 
 view.addEventListener('change', ({ target }) => {
+  if (target.matches('.routine-designer [data-exercise-link]')) {
+    const key = target.dataset.exerciseLink;
+    const exercise = activeWorkout()?.exercises.find(row => row.id === key);
+    if (!exercise) return;
+    if (target.value && workoutCatalog().some(profile => profile.id === target.value)) exercise.catalogId = target.value;
+    else delete exercise.catalogId;
+    render();
+    return view.querySelector(`[data-exercise-link="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  }
   if (target.matches('[data-split-mode], [data-split-measure]')) {
     const panel = target.closest('[data-split-chart]');
     panel.querySelector('[data-split-output]').innerHTML = splitChart(JSON.parse(panel.dataset.splitChart),
@@ -3157,7 +3672,12 @@ view.addEventListener('change', ({ target }) => {
   }
   if (target.closest('#workout-form')) {
     if (target.matches('select[name]')) readWorkoutInput(target);
-    if (['type', 'metric', 'circuit-entry'].includes(target.name)) render();
+    if (['type', 'metric', 'circuit-entry', 'catalog-id'].includes(target.name)) {
+      const section = target.closest('[data-exercise]')?.dataset.exercise;
+      render();
+      const scope = section ? view.querySelector(`[data-exercise="${CSS.escape(section)}"]`) : view;
+      scope?.querySelector(`[name="${target.name}"]`)?.focus({ preventScroll: true });
+    } else if (target.name === 'kind') refreshWorkoutDesign();
     if (target.name === 'exercise-name') {
       const item = activeWorkout();
       const [exercise] = findSet(target, item);
@@ -3166,7 +3686,18 @@ view.addEventListener('change', ({ target }) => {
       summary.textContent = previous ?
         'Ultima sessione · ' + completed(previous).map(set => setSummary(set, previous.metric)).join(' / ') : '';
       summary.hidden = !previous;
+      const links = $('[data-exercise-link-panel]');
+      if (links) links.innerHTML = exerciseLinkPanel(item, new Map(workoutCatalog().map(entry => [entry.id, entry])));
     }
+    return;
+  }
+  if (target.matches('[data-progression-routine]')) {
+    progressionRoutineId = target.value;
+    render();
+    return $('[data-progression-routine]')?.focus({ preventScroll: true });
+  }
+  if (['compare-workout-left', 'compare-workout-right'].includes(target.id)) {
+    $('#workout-comparison-result').innerHTML = workoutComparison($('#compare-workout-left').value, $('#compare-workout-right').value);
     return;
   }
   if (target.id === 'history-type') {
@@ -3415,6 +3946,53 @@ view.addEventListener('submit', async event => {
     if (!addProgramRoutine(weekday(programDate), routineId)) return notify('La scheda è già assegnata a questo giorno.');
     return saveAndRender('Scheda assegnata al giorno.');
   }
+  if (form.id === 'workout-score-form') {
+    state.workoutPlanning.weights = Object.fromEntries(Object.keys(scoreCriteria).map(key => [key, number(value(key)) ?? 0]));
+    return saveAndRender('Pesi del punteggio salvati.');
+  }
+  if (form.id === 'save-workout-version') {
+    if (sessionPreview?.kind !== 'routine' || !form.closest('dialog')?.open) return;
+    state.workoutPlanning.versions.push({ id: id(), name: clean(value('name')) || `Versione del ${dateLabel(day())}`,
+      date: day(), snapshot: routineSnapshot(sessionPreview.item) });
+    persist();
+    form.closest('dialog').close();
+    return notify('Versione della scheda salvata.');
+  }
+  if (form.id === 'progression-target-form') {
+    const routineId = value('routine');
+    const exerciseId = value('exercise');
+    if (!state.routines.find(row => row.id === routineId)?.exercises.some(row => row.id === exerciseId && row.metric === 'load')) return;
+    const min = number(value('min'));
+    const max = number(value('max'));
+    if (min > max) return notify('Le ripetizioni obiettivo devono essere almeno pari alle ripetizioni minime.');
+    const existing = state.workoutPlanning.targets.find(row => row.routineId === routineId && row.exerciseId === exerciseId);
+    const target = { id: existing?.id ?? id(), routineId, exerciseId, min, max,
+      increment: number(value('increment')), minRir: number(value('minRir')) };
+    if (![min, max].every(value => Number.isSafeInteger(value) && value > 0) || !Number.isFinite(target.increment) || target.increment < .01) {
+      return notify('Controlla ripetizioni e incremento.');
+    }
+    if (existing) Object.assign(existing, target);
+    else state.workoutPlanning.targets.push(target);
+    progressionRoutineId = routineId;
+    return saveAndRender('Obiettivo di progressione salvato.');
+  }
+  if (form.id === 'weekly-design-form') {
+    const muscles = {};
+    for (const [key, label] of Object.entries(muscleGroups)) {
+      const min = number(value(`min-${key}`));
+      const max = number(value(`max-${key}`));
+      const priority = fields.has(`priority-${key}`);
+      if (min !== null && max !== null && min > max) {
+        form.elements[`max-${key}`].focus();
+        return notify(`${label}: il massimo deve essere almeno pari al minimo.`);
+      }
+      if (min !== null || max !== null || priority) muscles[key] = { min, max, priority };
+    }
+    state.designSettings = { minRecoveryDays: number(value('minRecoveryDays')),
+      maxSessionMinutes: number(value('maxSessionMinutes')), muscles };
+    saveAndRender('Criteri di progettazione salvati.');
+    return $('#weekly-design-form button[type="submit"]')?.focus({ preventScroll: true });
+  }
   if (form.id === 'workout-form') {
     const item = activeWorkout();
     const editingPreview = workoutEditor === 'preview-edit';
@@ -3645,7 +4223,7 @@ document.addEventListener('click', event => {
 }, true);
 
 document.addEventListener('keydown', event => {
-  if (event.key === 'Enter' && event.target.matches('[data-food-query]')) {
+  if (event.key === 'Enter' && event.target.matches('[data-food-query], [data-catalog-query], input[data-catalog-field]')) {
     event.preventDefault();
     return;
   }

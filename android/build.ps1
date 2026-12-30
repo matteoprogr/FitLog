@@ -14,7 +14,7 @@ function Invoke-BuildTool([string]$command, [string[]]$arguments) {
     if ($LASTEXITCODE -ne 0) { throw "Build failed: $command ($LASTEXITCODE)" }
 }
 New-Item -ItemType Directory -Force $build, "$build\classes", "$build\assets\web", "$build\dex", "$root\downloads" | Out-Null
-foreach ($file in @('index.html','app.js','style.css','storage.js','timer.js','meal-plan.js','imports.js','shopping-list.js','shopping-categories.js','manifest.webmanifest')) {
+foreach ($file in @('index.html','app.js','style.css','storage.js','timer.js','meal-plan.js','imports.js','shopping-list.js','shopping-categories.js','workout-design.js','workout-planning.js','manifest.webmanifest')) {
     Copy-Item (Join-Path $root $file) "$build\assets\web\$file" -Force
 }
 Copy-Item "$root\icons" "$build\assets\web" -Recurse -Force

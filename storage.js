@@ -1,4 +1,6 @@
 import { PORTION_UNITS } from './shopping-list.js';
+import { defaultDesignSettings, isCatalogProfile, muscleGroups } from './workout-design.js';
+import { defaultWorkoutPlanning, scoreCriteria } from './workout-planning.js';
 
 export const navigationSections = { oggi: 'Oggi', allenamenti: 'Allenamenti', peso: 'Peso', alimentazione: 'Alimentazione', progressi: 'Progressi', agenda: 'Agenda', dati: 'Dati', info: 'Info' };
 export const homeCards = { training: 'Allenamenti salvati', weight: 'Ultima pesata', nutrition: 'Alimentazione di oggi', program: 'Oggi · Allenamento', meals: 'Pasti da confermare', appointments: 'Prossimi appuntamenti', recent: 'Ultimi allenamenti' };
@@ -33,6 +35,9 @@ export const initialState = () => ({
   draft: null, timer: null, mealPlanModes: [], mealDayTypes: [], mealDayAssignments: [], appointments: [],
   backupStatus: { lastExport: null, firstChange: null, lastChange: null, snoozeUntil: null, frequency: 'weekly' },
   cardioCategories: defaultCardioCategories(),
+  exerciseCatalog: [],
+  designSettings: defaultDesignSettings(),
+  workoutPlanning: defaultWorkoutPlanning(),
   interfaceSettings: { hiddenSections: [], hiddenCards: [] }
 });
 
@@ -67,11 +72,21 @@ const date = value => string(value) && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
 const list = (value, check) => Array.isArray(value) && value.every(check) &&
   new Set(value.map(item => item.id)).size === value.length;
 const entry = (value, check) => object(value) && string(value.id) && Boolean(value.id) && check(value);
+const catalogEntry = value => isCatalogProfile(value) && value.id.startsWith('custom-');
 const set = value => entry(value, item =>
   ['load', 'reps', 'seconds', 'distance', 'rpe'].every(key => item[key] === '' || number(item[key])) &&
+  (item.rir === undefined || item.rir === '' || (number(item.rir) && item.rir <= 10)) &&
   (item.done === undefined || typeof item.done === 'boolean'));
+const designSettings = value => object(value) &&
+  optional(value.minRecoveryDays, days => Number.isInteger(days) && days >= 1 && days <= 7) &&
+  optional(value.maxSessionMinutes, minutes => Number.isSafeInteger(minutes) && minutes > 0) &&
+  object(value.muscles) && Object.entries(value.muscles).every(([key, criteria]) =>
+    Object.hasOwn(muscleGroups, key) && object(criteria) && typeof criteria.priority === 'boolean' &&
+    optional(criteria.min, number) && optional(criteria.max, number) &&
+    (criteria.min === null || criteria.max === null || criteria.max >= criteria.min));
 const exercise = value => entry(value, item =>
   string(item.name) && string(item.group) && ['load', 'reps', 'time', 'distance'].includes(item.metric) &&
+  (item.catalogId === undefined || (string(item.catalogId) && Boolean(item.catalogId))) &&
   (item.supersetPartner === undefined || optional(item.supersetPartner, string)) &&
   (item.skipped === undefined || typeof item.skipped === 'boolean') &&
   list(item.sets, set));
@@ -99,7 +114,18 @@ const workout = value => entry(value, item =>
         Number.isFinite(point.altitude) && point.altitude >= -15000 && point.altitude <= 100000 &&
         (point.start === undefined || typeof point.start === 'boolean')))) &&
     (item.gps.recordPolicy === undefined || ['pending', 'include', 'exclude'].includes(item.gps.recordPolicy)))) &&
-  (item.programSlot === undefined || string(item.programSlot)));
+  (item.programSlot === undefined || string(item.programSlot)) &&
+  (item.routineId === undefined || (string(item.routineId) && Boolean(item.routineId))));
+const snapshot = value => object(value) && workout(value.workout) && list(value.profiles, isCatalogProfile);
+const within = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+const planning = value => object(value) &&
+  list(value.targets, row => entry(row, target => string(target.routineId) && string(target.exerciseId) &&
+    Number.isSafeInteger(target.min) && Number.isSafeInteger(target.max) && target.min > 0 && target.max >= target.min &&
+    number(target.increment) && target.increment >= .01 && optional(target.minRir, rir => number(rir) && rir <= 10))) &&
+  new Set(value.targets.map(row => JSON.stringify([row.routineId, row.exerciseId]))).size === value.targets.length &&
+  list(value.versions, row => entry(row, version => string(version.name) && Boolean(version.name.trim()) &&
+    date(version.date) && snapshot(version.snapshot))) &&
+  object(value.weights) && Object.keys(scoreCriteria).every(key => within(value.weights[key], 0, 10));
 const food = value => entry(value, item => string(item.name) && optional(item.kcal, number) &&
   ['protein', 'carbs', 'fat'].every(key => optional(item[key], number)) &&
   ((item.quantity === undefined && item.unit === undefined) ||
@@ -142,6 +168,9 @@ export function validateBackup(value) {
   if (!object(value) || value.version !== 1 ||
       !list(value.workouts, workout) || !list(value.routines, workout) ||
       !list(value.weights, item => entry(item, row => date(row.date) && number(row.kg) && row.kg > 0)) ||
+      (value.exerciseCatalog !== undefined && !list(value.exerciseCatalog, catalogEntry)) ||
+      (value.designSettings !== undefined && !designSettings(value.designSettings)) ||
+      (value.workoutPlanning !== undefined && !planning(value.workoutPlanning)) ||
       !list(value.foods, diary) || (value.mealPlan !== undefined && !list(value.mealPlan, plannedSlot)) ||
       (value.workoutProgram !== undefined && !list(value.workoutProgram, programSlot)) ||
       (value.shoppingChecks !== undefined && !list(value.shoppingChecks, shoppingWeek)) ||

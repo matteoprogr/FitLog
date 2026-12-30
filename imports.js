@@ -1,4 +1,5 @@
 import { PORTION_UNITS } from './shopping-list.js';
+import { isCatalogProfile } from './workout-design.js';
 
 export const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const dayLabels = ['Domenica', 'Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato'];
@@ -30,7 +31,7 @@ const workoutDetails = {
   note: '', rounds: null, circuitEntry: null,
   exercises: [{ name: 'Squat', metric: 'load', restSeconds: 90, superset: '',
     sets: Array.from({ length: 3 }, () => ({
-      loadKg: 40, reps: 8, durationSeconds: null, distanceKm: null, kind: 'Normale'
+      loadKg: 40, reps: 8, durationSeconds: null, distanceKm: null, kind: 'Normale', rir: 2
     })) }]
 };
 const workoutExample = { version: 1, type: 'workout-routine', day: 'monday', ...workoutDetails };
@@ -100,6 +101,7 @@ Regole:
 - Scrivi ogni serie separatamente e mantieni le differenze tra serie. Per esempio, 3×8 corrisponde a tre elementi in sets.
 - Per load compila solo loadKg e reps; per reps solo reps; per time solo durationSeconds; per distance usa distanceKm e, se presente, durationSeconds. Usa null per le misure non applicabili.
 - kind ammette ${SET_KINDS.join(', ')}. Usa Normale quando il tipo non è specificato.
+- Se nella scheda è indicato lo sforzo, aggiungi rir oppure rpe, da 0 a 10 a passi di 0,5. Usa al massimo uno dei due campi per serie. Omettili se lo sforzo non è specificato.
 - Usa lo stesso valore superset per gli esercizi dello stesso gruppo. Usa una stringa vuota per note o superset quando sono assenti.
 - Per Circuito, circuitEntry vale per-round se le serie descrivono un giro, oppure total se descrivono tutto il circuito. Se non è chiaro, chiedi.
 - Per per-round serve un numero di giri intero e positivo in rounds: chiedilo se manca. Per un circuito registrato per intero, usa null se i giri non sono indicati. Per gli altri tipi usa null per rounds e circuitEntry.`
@@ -213,23 +215,66 @@ function readRoutine(document, path) {
     fail(`${path} → Circuito`, 'usa null per rounds e circuitEntry quando il tipo di allenamento non è Circuito');
   }
   const exercises = list(document.exercises, `${path} → Esercizi`, (value, path) => {
-    const exercise = object(value, path, ['name', 'metric', 'restSeconds', 'superset', 'sets']);
+    const exercise = object(value, path, ['name', 'metric', 'restSeconds', 'superset', 'sets', 'profile']);
     const name = text(exercise.name, `${path} → name`, true);
     const label = `${path} (${name})`;
     const metric = choose(exercise.metric, `${label} → metric`, MEASURES);
     const sets = list(exercise.sets, `${label} → Serie`, (value, field) => {
-      const set = object(value, field, ['loadKg', 'reps', 'durationSeconds', 'distanceKm', 'kind']);
+      const set = object(value, field, ['loadKg', 'reps', 'durationSeconds', 'distanceKm', 'kind', 'rir', 'rpe']);
       const measures = Object.fromEntries(['loadKg', 'reps', 'durationSeconds', 'distanceKm'].map(key => {
         const measure = number(set[key], `${field} → ${key}`, { integer: key === 'reps' });
         if (measure !== null && !fieldsByMeasure[metric].includes(key)) fail(`${field} → ${key}`, `usa null per la misura ${metric}`);
         return [key, measure];
       }));
-      return { ...measures, kind: choose(set.kind ?? 'Normale', `${field} → kind`, SET_KINDS) };
+      const rir = number(set.rir, `${field} → rir`, { max: 10 });
+      const rpe = number(set.rpe, `${field} → rpe`, { max: 10 });
+      if (rir !== null && rpe !== null) fail(field, 'usa solo uno tra rir e rpe');
+      if ([rir, rpe].some(value => value !== null && !Number.isInteger(value * 2))) fail(field, 'usa passi di 0,5 per rir e rpe');
+      return { ...measures, kind: choose(set.kind ?? 'Normale', `${field} → kind`, SET_KINDS), rir, rpe };
     });
-    return { name, metric, sets, restSeconds: number(exercise.restSeconds, `${label} → restSeconds`, { integer: true, max: 86400 }),
+    if (exercise.profile !== undefined && !isCatalogProfile(exercise.profile)) fail(label, 'profilo muscolare non valido');
+    return { name, metric, sets, ...(exercise.profile ? { profile: exercise.profile } : {}),
+      restSeconds: number(exercise.restSeconds, `${label} → restSeconds`, { integer: true, max: 86400 }),
       superset: text(exercise.superset, `${label} → superset`) };
   }, true);
   return { name, type, rounds, circuitEntry, exercises, note: text(document.note, `${path} → note`) };
+}
+
+export function makeRoutineExport(workout, catalog) {
+  const grouped = new Map();
+  const used = new Set(workout.exercises.map(exercise => exercise.group?.trim()));
+  let pair = 1;
+  for (const exercise of workout.exercises) {
+    if (!exercise.supersetPartner || grouped.has(exercise.id)) continue;
+    const partner = workout.exercises.find(item => item.id === exercise.supersetPartner && item.supersetPartner === exercise.id);
+    if (!partner || partner === exercise) continue;
+    let group;
+    do { group = `Superserie ${pair++}`; } while (used.has(group));
+    grouped.set(exercise.id, group);
+    grouped.set(partner.id, group);
+  }
+  const value = input => input === '' || input == null ? null : input;
+  const circuit = workout.type === 'Circuito';
+  return {
+    version: 1, type: 'workout-routine', day: null, name: workout.name.trim(), workoutType: workout.type, note: workout.note,
+    rounds: circuit && workout.rounds > 0 ? workout.rounds : null, circuitEntry: circuit ? workout.circuitEntry ?? 'total' : null,
+    exercises: workout.exercises.map(exercise => {
+      const profile = catalog.get(exercise.catalogId);
+      const fields = fieldsByMeasure[exercise.metric];
+      return {
+        name: exercise.name.trim(), metric: exercise.metric, restSeconds: value(exercise.rest),
+        superset: grouped.get(exercise.id) ?? exercise.group?.trim() ?? '',
+        ...(profile ? { profile } : {}),
+        sets: exercise.sets.map(set => ({
+          loadKg: fields.includes('loadKg') ? value(set.load) : null,
+          reps: fields.includes('reps') ? value(set.reps) : null,
+          durationSeconds: fields.includes('durationSeconds') ? value(set.seconds) : null,
+          distanceKm: fields.includes('distanceKm') ? value(set.distance) : null,
+          kind: set.kind ?? 'Normale', rir: value(set.rir), rpe: value(set.rir) === null ? value(set.rpe) : null
+        }))
+      };
+    })
+  };
 }
 
 function readWorkoutImport(document) {

@@ -166,6 +166,53 @@ textarea { resize: vertical; }
 .cardio-stats strong { display: block; color: #183c36; overflow-wrap: anywhere; }
 .cardio-elevation-value { display: inline-block; white-space: nowrap; overflow-wrap: normal; }
 .elevation-profile { margin-block: .65rem; }
+.exercise-catalog > label, .custom-catalog-exercise { margin-block-start: .75rem; }
+.exercise-catalog-results { display: grid; gap: .45rem; max-height: 23rem; overflow: auto; margin-block-start: .6rem; }
+.exercise-catalog-row { display: flex; justify-content: space-between; align-items: center; gap: .65rem; padding: .6rem; border: 1px solid var(--line); border-radius: .65rem; }
+.exercise-catalog-row > div { min-width: 0; }
+.exercise-catalog-row small, .muscle-volume-list small { display: block; color: var(--muted); }
+.exercise-catalog-row button { flex: none; padding-inline: .65rem; }
+.custom-catalog-exercise > button { margin-block-start: .75rem; }
+.muscle-volume-list { display: grid; gap: .85rem; list-style: none; padding: 0; }
+.muscle-volume-bar { display: flex; height: .65rem; margin-block: .25rem; overflow: hidden; border-radius: 1rem; background: var(--mint); }
+.muscle-volume-bar > span:first-child { background: var(--green); }
+.muscle-volume-bar > span:last-child { background: #a34a24; }
+.weekly-design-section { margin-block: .8rem; }
+.weekly-design-section > summary { font-weight: 650; }
+.weekly-design-section > form { margin-block-start: .65rem; }
+.weekly-muscle-settings { display: grid; gap: .35rem; }
+.weekly-muscle-settings > details, .weekly-muscle-list > li, .design-issues > li { border: 1px solid var(--line); border-radius: .65rem; padding: .6rem; }
+.weekly-muscle-settings .fields { margin-block: .45rem; }
+#weekly-design-form .fields { align-items: start; }
+.criterion-field { flex: 1 1 12rem; }
+.criterion-field small { display: block; margin-block-start: .25rem; }
+.design-priority-check { display: flex; align-items: center; gap: .45rem; }
+.design-priority-check input { width: auto; }
+.weekly-muscle-list .design-warning { color: #854125; }
+.design-issues { display: grid; gap: .45rem; list-style: none; padding: 0; }
+.design-issues small { display: block; color: var(--muted); }
+.design-issues button { margin-block-start: .35rem; }
+.workout-comparison-table { overflow-x: auto; margin-block: .7rem; }
+.workout-comparison-table table { width: 100%; border-collapse: collapse; }
+.workout-comparison-table :is(th, td) { min-width: 6rem; padding: .55rem; text-align: start; border-bottom: 1px solid var(--line); }
+.workout-comparison-table thead { background: var(--mint); }
+.routine-designer-exercises:empty { display: none; }
+[data-exercise-link-panel]:empty { display: none; }
+@media (min-width: 62rem) {
+  .routine-designer {
+    grid-template-columns: minmax(0, 1fr) minmax(20rem, .63fr);
+    grid-template-areas: "settings tools" "exercises tools" "actions tools";
+    grid-template-rows: auto auto 1fr;
+    align-items: start;
+    column-gap: 1.4rem;
+  }
+  .routine-designer-settings { grid-area: settings; }
+  .routine-designer-tools { grid-area: tools; }
+  .routine-designer-exercises { grid-area: exercises; }
+  .routine-designer-actions { grid-area: actions; align-items: center; }
+  .routine-designer-actions > button { flex: 0 0 auto; }
+  .routine-designer .exercise-catalog-results { max-height: 18rem; }
+}
 .card-menu-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
 .card-menu-heading > * { min-width: 0; overflow-wrap: anywhere; }
 .card-menu-heading > .action-menu { flex: none; }
@@ -279,11 +326,23 @@ textarea { resize: vertical; }
 .pagination button:disabled { opacity: .45; cursor: default; }
 .pagination svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .chart-values { display: flex; gap: .5rem 1rem; flex-wrap: wrap; padding: 0; list-style: none; }
+.effort-rows { display: grid; }
+.effort-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: .75rem; }
+.effort-rows strong { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cardio-record-list { display: grid; grid-template-columns: minmax(0, 1fr); }
 #gps-settings { scroll-margin-block-start: 1rem; }
 dialog { max-width: min(calc(100% - 2rem), 29rem); max-height: calc(100vh - 2rem); max-height: calc(var(--viewport-height, 100dvh) - 2rem); width: 100%; border: 1px solid var(--line); background: var(--white); color: var(--ink); border-radius: 1.25rem; padding: 1.35rem; overflow-y: auto; overflow-wrap: anywhere; }
 dialog::backdrop { background: #122f29a8; }
 dialog > * + * { margin-top: .75rem; }
+#workout-version-dialog {
+  --dialog-gutter-start: max(1.25rem, env(safe-area-inset-left));
+  --dialog-gutter-end: max(1.25rem, env(safe-area-inset-right));
+  position: fixed;
+  left: var(--dialog-gutter-start);
+  right: var(--dialog-gutter-end);
+  width: min(27rem, calc(100% - var(--dialog-gutter-start) - var(--dialog-gutter-end)));
+  margin-inline: auto;
+}
 .dialog-close { float: right; }
 .appointment-date-button { width: 100%; min-height: 2.75rem; justify-content: flex-start; margin-top: .35rem; }
 #appointment-picker[open] { display: flex; flex-direction: column; overflow: hidden; }

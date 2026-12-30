@@ -241,17 +241,83 @@ function cardioCategoriesCard() {
     </form></section>`;
 }
 
+const gpsPace = seconds => Number.isFinite(seconds) && seconds > 0 ? `${clock(Math.round(seconds))} min/km` : '—';
+const fastestGpsKm = gps => gps.splits.reduce((best, seconds) => seconds > 0 ? Math.min(best, seconds) : best, Infinity);
+
+function cardioHistorySummary(gps) {
+  const km = gps.meters / 1000;
+  const elevation = [['ascent', '↑', 'Salita'], ['descent', '↓', 'Discesa']]
+    .filter(([key]) => Number.isFinite(gps[key]))
+    .map(([key, arrow, label], index) => {
+      const meters = fmt.format(Math.round(gps[key]));
+      return `<span class="cardio-elevation-value">${index ? '<span aria-hidden="true">· </span>' : ''}<span aria-label="${label} ${meters} metri">${arrow} ${meters} m</span></span>`;
+    }).join(' ');
+  const stats = [
+    ['Distanza', `${fmt.format(km)} km`],
+    ['Dislivello', elevation || '—'],
+    ['Km più veloce', gpsPace(fastestGpsKm(gps))],
+    ['Passo medio', gpsPace(gps.seconds / km)]
+  ];
+  return `<div class="cardio-stats">${stats.map(([label, value]) => `<div><small>${label}</small><strong>${value}</strong></div>`).join('')}</div>`;
+}
+
 function cardioStats(gps) {
   const km = gps.meters / 1000;
-  const pace = km > 0 ? clock(Math.round(gps.seconds / km)) + ' min/km' : '—';
+  const pace = gpsPace(gps.seconds / km);
   const speed = gps.seconds > 0 ? `${fmt.format(km * 3600 / gps.seconds)} km/h` : '—';
   const current = gps.status === 'running' ? `<div><small>Velocità attuale</small><strong>${fmt.format(gps.speed || 0)} km/h</strong></div><div><small>Passo attuale</small><strong>${gps.speed > 0 ? clock(Math.round(3600 / gps.speed)) + ' min/km' : '—'}</strong></div>` : '';
-  const bestSeconds = gps.splits.reduce((best, seconds) => seconds > 0 ? Math.min(best, seconds) : best, Infinity);
+  const bestSeconds = fastestGpsKm(gps);
   const best = Number.isFinite(bestSeconds) ? `<div class="cardio-best"><span>Chilometro più veloce:</span><strong>${clock(Math.round(bestSeconds))} min/km</strong><strong>${fmt.format(3600 / bestSeconds)} km/h</strong></div>` : '';
   const completeSplits = gps.splits.filter(seconds => seconds > 0);
   const variation = completeSplits.length > 1 ? `<p><small>Scarto tra il km più rapido e quello più lento · ${clock(Math.round(completeSplits.reduce((max, seconds) => Math.max(max, seconds), 0) - bestSeconds))}</small></p>` : '';
   const peak = gps.peakSpeed > 0 ? `<div><small>Velocità di punta</small><strong>${fmt.format(gps.peakSpeed)} km/h</strong></div>` : '';
-  return `<div class="cardio-stats"><div><small>Distanza</small><strong>${fmt.format(km)} km</strong></div><div><small>Tempo attivo</small><strong>${clock(Math.floor(gps.seconds))}</strong></div><div><small>Passo medio</small><strong>${pace}</strong></div><div><small>Velocità media</small><strong>${speed}</strong></div>${peak}${current}</div>${best}${variation}${gps.partial ? '<p class="muted">Rilevazione parziale: il segnale GPS è stato interrotto o impreciso.</p>' : ''}`;
+  const elevation = [['ascent', 'Dislivello positivo'], ['descent', 'Dislivello negativo']]
+    .map(([key, label]) => Number.isFinite(gps[key]) ? `<div><small>${label}</small><strong>${fmt.format(Math.round(gps[key]))} m</strong></div>` : '').join('');
+  return `<div class="cardio-stats"><div><small>Distanza</small><strong>${fmt.format(km)} km</strong></div><div><small>Tempo attivo</small><strong>${clock(Math.floor(gps.seconds))}</strong></div><div><small>Passo medio</small><strong>${pace}</strong></div><div><small>Velocità media</small><strong>${speed}</strong></div>${peak}${elevation}${current}</div>${elevation || ['running', 'paused'].includes(gps.status) ? '' : empty('Dislivello non disponibile.')}${best}${variation}${gps.partial ? '<p class="muted">Rilevazione parziale: il segnale GPS è stato interrotto o impreciso.</p>' : ''}`;
+}
+
+function elevationProfile(gps) {
+  const profile = gps.elevationProfile;
+  if (!profile || profile.length < 2 || profile.every(point => point.start)) return '';
+  let low = Infinity;
+  let high = -Infinity;
+  for (const point of profile) {
+    low = Math.min(low, point.altitude);
+    high = Math.max(high, point.altitude);
+  }
+  const step = Math.max(5, Math.ceil((high - low) / 20) * 5);
+  const base = Math.floor(low / step) * step;
+  const top = Math.max(base + step, Math.ceil(high / step) * step);
+  const axis = Array.from({ length: Math.round((top - base) / step) + 1 }, (_, index) => {
+    const altitude = base + index * step;
+    return { altitude, label: fmt.format(altitude) };
+  });
+  const left = 20 + Math.max(...axis.map(({ label }) => label.length)) * 20;
+  const right = 610;
+  const distance = Math.max(1, gps.meters, profile.at(-1).meters);
+  const wholeKm = Math.floor(distance / 1000);
+  const kmStep = Math.max(1, Math.ceil(wholeKm / 6));
+  const x = meters => left + (right - left) * meters / distance;
+  const y = altitude => 280 - 235 * (altitude - base) / (top - base);
+  const path = profile.map(({ meters, altitude, start }, index) => `${index && !start ? 'L' : 'M'}${x(meters)} ${y(altitude)}`).join(' ');
+  const stride = Math.ceil(profile.length / 30);
+  return `<details class="elevation-profile"><summary>Profilo altimetrico</summary>
+    <p class="muted">Quota GPS stimata lungo il percorso. Tocca un punto per leggere distanza e quota.</p>
+    <div class="chart-frame cardio-chart-panel"><svg class="chart" viewBox="0 0 640 320" role="group" aria-label="Profilo altimetrico, quota in metri e distanza in chilometri">
+      ${axis.map(({ altitude, label }) => `<line x1="${left}" x2="${right}" y1="${y(altitude)}" y2="${y(altitude)}" stroke="#dce5da"/><text class="chart-axis" x="${left - 8}" y="${y(altitude)}" text-anchor="end" dominant-baseline="middle">${label}</text>`).join('')}
+      ${Array.from({ length: Math.floor(wholeKm / kmStep) + 1 }, (_, index) => {
+        const km = index * kmStep;
+        const tickX = x(km * 1000);
+        return `<text class="chart-axis" x="${tickX}" y="308" text-anchor="${tickX > right - 24 ? 'end' : 'middle'}">${km}</text>`;
+      }).join('')}
+      <path d="${path}" fill="none" stroke="#245c4e" stroke-width="3" stroke-linejoin="round"/>
+      ${profile.filter((_, index) => index % stride === 0 || index === profile.length - 1).map(({ meters, altitude }) => {
+        const label = esc(`${fmt.format(meters / 1000)} km · ${fmt.format(Math.round(altitude))} m`);
+        return `<g class="chart-point" tabindex="0" role="button" aria-expanded="false" aria-label="${label}" data-point="${label}">
+          <circle class="point-hit" cx="${x(meters)}" cy="${y(altitude)}" r="15" fill="transparent"/>
+          <circle class="point-dot" cx="${x(meters)}" cy="${y(altitude)}" r="5" fill="#245c4e"/><title>${label}</title></g>`;
+      }).join('')}
+    </svg><div class="point-label" role="status" hidden></div></div></details>`;
 }
 
 function splitChart(splits, mode, measure) {
@@ -266,7 +332,7 @@ function splitChart(splits, mode, measure) {
   const y = value => 280 - value / max * 235;
   const width = Math.min(step * .72, 44);
   const ticks = Array.from({ length: 5 }, (_, index) => max * index / 4);
-  return `<div class="chart-frame split-chart ${mode === 'bars' ? 'split-chart-bars' : ''}"><svg class="chart" viewBox="0 0 640 320" role="group" aria-label="Intertempi in ${unit}">
+  return `<div class="chart-frame split-chart${mode === 'bars' ? ' cardio-chart-panel' : ''}"><svg class="chart" viewBox="0 0 640 320" role="group" aria-label="Intertempi in ${unit}">
     ${ticks.map(value => `<line x1="100" x2="610" y1="${y(value)}" y2="${y(value)}" stroke="#dce5da"/><text class="chart-axis" x="92" y="${y(value)}" text-anchor="end" dominant-baseline="middle">${valueLabel(value)}</text>`).join('')}
     ${mode === 'line' ? `<path d="${values.map((value, i) => value === null ? '' : `${i && values[i - 1] !== null ? 'L' : 'M'}${x(i)} ${y(value)}`).join(' ')}" fill="none" stroke="#245c4e" stroke-width="3"/>` : ''}
     ${splits.map(({ label, km, seconds, fastest, partial }, i) => {
@@ -477,7 +543,7 @@ function workoutRow(item, kind) {
     ${actionMenu(item.name, button('Dettagli', `edit-${kind}`, item.id),
       ...(isRoutine ? [] : [button('Duplica', 'duplicate', item.id), button('Crea scheda', 'make-routine', item.id)]),
       button('Elimina', `delete-${kind}`, item.id, 'danger'))}</div>
-      ${!isRoutine && item.gps ? `<details class="cardio-history"><summary>Dettagli GPS</summary>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}</details>` : ''}</div>`;
+      ${!isRoutine && item.gps ? cardioHistorySummary(item.gps) : ''}</div>`;
 }
 
 function workouts() {
@@ -626,7 +692,7 @@ function workoutOverview(item, kind) {
           </svg>
         </button>` : ''}</div>` : ''}
     </section>
-    ${item.gps ? `<section class="card"><h2>Dettagli GPS</h2>${cardioStats(item.gps)}${cardioSplits(item.gps, item.name)}
+    ${item.gps ? `<section class="card"><h2>Dettagli GPS</h2>${cardioStats(item.gps)}${elevationProfile(item.gps)}${cardioSplits(item.gps, item.name)}
       <details id="gps-settings"><summary>Categoria e record GPS</summary>
       ${item.gps.partial ? `<p>Record personali · ${cardioRecordChoices[item.gps.recordPolicy] ?? 'Da valutare'}</p>` : ''}
       <form class="fields" id="gps-settings-form"><label>Categoria <select name="category">${options(
@@ -1450,7 +1516,8 @@ function cardioRecords(rows) {
     { label: 'Miglior passo medio (almeno 5 km)', value: gps => gps.meters >= 5000 && gps.seconds > 0 ? gps.seconds / (gps.meters / 1000) : null, format: pace, lower: true },
     { label: 'Migliori 5 km consecutivi', value: gps => bestCardioWindow(gps.splits, 5), format: clock, lower: true },
     { label: 'Migliori 10 km consecutivi', value: gps => bestCardioWindow(gps.splits, 10), format: clock, lower: true },
-    { label: 'Velocità di punta', value: gps => gps.peakSpeed, format: value => `${fmt.format(value)} km/h` }
+    { label: 'Velocità di punta', value: gps => gps.peakSpeed, format: value => `${fmt.format(value)} km/h` },
+    { label: 'Maggior dislivello positivo', value: gps => gps.ascent, format: value => `${fmt.format(Math.round(value))} m` }
   ];
   return rules.flatMap(rule => {
     let best;
@@ -1488,10 +1555,15 @@ function cardioProgress(history, range) {
   const totalTime = rows.reduce((sum, row) => sum + row.gps.seconds, 0);
   const points = rows.filter(row => row.gps.meters > 0 && row.gps.seconds > 0)
     .map(row => ({ date: row.date, name: row.name, partial: row.gps.partial, value: row.gps.seconds / (row.gps.meters / 1000) / 60 }));
+  const ascent = rows.filter(row => Number.isFinite(row.gps.ascent))
+    .map(row => ({ date: row.date, name: row.name, partial: row.gps.partial, value: Math.round(row.gps.ascent) }));
   return `<section class="card"><h2>Passo e velocità GPS</h2>
     <label>Categoria cardio <select data-progress="cardio">${options({ '': 'Tutte', ...cardioCategoryOptions('', true), uncategorized: 'Senza categoria' }, progress.cardio)}</select></label>
     ${rows.length ? `<ul class="chart-values"><li>Sessioni <strong>${rows.length}</strong></li><li>Distanza totale <strong>${fmt.format(totalKm)} km</strong></li><li>Tempo attivo <strong>${clock(Math.round(totalTime))}</strong></li></ul>` : ''}
     ${chart('cardio-pace', [{ name: 'Passo e velocità media', points }], 'min/km', range, { bySession: true, secondaryUnit: 'km/h', paceSpeedScale: true })}
+    <h3>Dislivello positivo</h3>
+    ${ascent.length ? `<ul class="chart-values"><li>Salita totale <strong>${fmt.format(ascent.reduce((sum, point) => sum + point.value, 0))} m</strong></li><li>Sessioni con dislivello <strong>${ascent.length} / ${rows.length}</strong></li></ul>
+      ${chart('cardio-ascent', [{ name: 'Dislivello positivo', points: ascent }], 'm', range, { bySession: true, integerTicks: true })}` : empty('Nessuna sessione con dislivello disponibile nel periodo scelto.')}
     <h3>Record del periodo</h3>${cardioRecordGroups(rows) || empty('Nessuna prestazione ammessa ai record nel periodo scelto.')}
     <h3>Record assoluti</h3>${cardioRecordGroups(history) || empty('Nessuna prestazione ammessa ai record nello storico.')}</section>`;
 }
@@ -1869,7 +1941,7 @@ const infoSections = [
     ['Impegni di oggi', 'Gli allenamenti previsti mostrano le schede ancora da completare per il giorno corrente. Nei pasti da confermare trovi quelli previsti e ancora in sospeso. I prossimi appuntamenti vengono mostrati in ordine di data e ora.'],
     ['Riprendere un allenamento', 'Se una sessione è ancora in corso, usa Riprendi allenamento. Ultimi allenamenti mostra fino a tre sessioni salvate in ordine di data. Lo storico completo si trova in Allenamenti.']],
   ['allenamenti', 'Allenamenti', 'Crea schede, pianifica le sessioni e registra gli esercizi.',
-    ['Cardio GPS', 'Nell’app Android apri Cardio GPS con la freccia, scegli corsa, camminata o bicicletta e premi Avvia GPS consentendo la posizione precisa. Chiudendo la card la registrazione continua e lo stato resta accanto al titolo. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo, velocità media e tempi dei singoli chilometri nello storico.'],
+    ['Cardio GPS', 'Nell’app Android apri Cardio GPS con la freccia, scegli corsa, camminata o bicicletta e premi Avvia GPS consentendo la posizione precisa. Chiudendo la card la registrazione continua e lo stato resta accanto al titolo. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo, velocità media e tempi dei singoli chilometri nello storico. Quando il GPS fornisce misure di quota sufficienti, FitLog stima salita e discesa in metri. La notifica GPS mostra i metri di salita accanto ai chilometri quando il dato è disponibile e Android consente di vedere la notifica a schermo bloccato. Nello storico trovi distanza, dislivello con salita e discesa, chilometro più veloce e passo medio. Dal menu ⋯ scegli Dettagli per vedere tutti i dati e i grafici nella sezione Dettagli GPS. Apri Profilo altimetrico per vedere la quota lungo il percorso. I tratti senza campioni sufficienti possono lasciare interruzioni nel profilo.'],
     ['Anteprima e avvio', 'Avvia ora, Avvia da Schede o Programma settimanale e Duplica aprono un’anteprima con il riepilogo e gli esercizi. Tocca la freccia di un esercizio per leggere le serie. Nel menu ⋯ trovi Modifica e Indietro. Le modifiche fatte qui valgono per la sessione. Inizia allenamento fa partire il cronometro nella stessa vista.'],
     ['Allenamento in corso', 'Le icone Pausa e Riprendi sono accanto al cronometro. La lista con doppia spunta, in basso a destra nel riepilogo, segna come eseguite tutte le serie rimanenti dopo la conferma. Dopo la conferma, nello stesso punto compare la freccia di annullamento. Toccala per annullare il completamento in blocco e conservare le spunte manuali. Gli esercizi saltati conservano le spunte già registrate. Nel menu ⋯ del riepilogo trovi Salva allenamento, Modifica, Indietro e Scarta bozza. Applica modifiche ti riporta al riepilogo. Usa Riprendi dall’elenco per ritrovare la sessione in corso.'],
     ['Guida alle serie', 'Durante l’allenamento FitLog evidenzia l’esercizio e la serie correnti. Per scegliere un’altra serie ancora da fare, apri la card dell’esercizio e tocca la sua riga. Usa il cerchio a destra per segnare la serie come eseguita o togliere la spunta. Quando completi la serie corrente, la guida torna alla prima serie ancora da fare, alternando gli esercizi nelle superserie. Se la guida passa a un altro esercizio, porta in vista il suo titolo e chiude la card precedente se tutte le sue serie sono eseguite.', 'Se hai impostato un recupero, la spunta avvia il conto alla rovescia accanto all’icona del timer. Puoi avviarlo anche toccando l’icona.', 'Salta o Ripristina è a destra del nome anche quando la card è chiusa. A card aperta, l’icona è sotto il timer oppure in alto a destra se l’esercizio è senza recupero. Salta esercizio chiude la card e porta in vista il prossimo esercizio da fare. Le serie già spuntate continuano a contare. La serie corrente, le spunte e i salti si conservano nella bozza. Al salvataggio, volume e record usano solo le serie spuntate con dati registrati.'],
@@ -1894,8 +1966,8 @@ const infoSections = [
     ['Alimenti, porzioni e preferiti', 'In Modifica pasto tocca il nome o la freccia di un alimento per aprirne i dettagli. Usa quantità e unità separate, scegliendo g, kg, ml, l o pz. Quando cambi la quantità in un’unità compatibile, FitLog ricalcola i nutrienti già disponibili in proporzione. Per esempio, 100 g di pasta con 70 g di carboidrati diventano 84 g di carboidrati a 120 g di pasta.', 'Quando aggiungi un alimento nel diario o in un pasto previsto, apri Usa un alimento già registrato e cerca per nome. Scegli una voce per copiare porzione, calorie e macronutrienti dal diario. Le modifiche alla copia valgono per il pasto che stai compilando. Puoi salvare un pasto nei preferiti o nelle ricette, riusarlo scegliendo il numero di porzioni oppure copiare un pasto passato. Le quantità strutturate e i valori nutrizionali vengono scalati quando cambi il numero di porzioni.'],
     ['Lista della spesa', 'Seleziona una qualsiasi data della settimana. FitLog usa il piano valido per ciascun giorno, comprese le modifiche occasionali, ed esclude i pasti saltati o rimossi. Le quantità compatibili dello stesso alimento si sommano. Per esempio, 40 g e 60 g di avena diventano 100 g. Le quantità sono allineate a destra. Tocca la freccia di una categoria per aprirla o chiuderla. Le voci spuntate passano in Già acquistati, in fondo alla lista. Apri il gruppo e togli la spunta per ripristinare una voce. Le spunte sono salvate per settimana.', 'In Quantità da verificare trovi gli alimenti con porzioni incerte e le descrizioni dei pasti privi di dettagli. Nel menu ⋯ usa Specifica nome e quantità per risolvere tutte le occorrenze della stessa voce da questa settimana in poi. Se inserisci 200 g per due occorrenze di verdure a piacere, la lista avrà 400 g. Puoi correggere la risoluzione, riportarla da verificare o eliminare una singola occorrenza per la settimana.', 'Usa Aggiungi voce per prodotti extra. I nuovi campi partono da 1 pz. Scegli Una tantum o Ricorrente ogni settimana. Le voci ricorrenti compaiono anche nelle settimane successive, con spunte indipendenti. Dal menu puoi correggerle o interromperle dalla settimana selezionata.']],
   ['progressi', 'Progressi', 'Esplora durata, volume e record degli allenamenti.',
-    ['Passo e velocità GPS', 'Ogni sessione appare come un singolo punto. Leggi il passo medio in min/km sull’asse sinistro e la velocità media in km/h sull’asse destro. Toccando il punto vedi entrambi i valori e l’eventuale indicazione di rilevazione parziale.'],
-    ['Categorie e record cardio', 'In Cardio GPS apri il menu ⋯ e scegli Gestisci categorie cardio per creare, rinominare o archiviare una categoria. In Progressi il filtro Categoria cardio si applica al grafico GPS, ai totali e ai record per attività. I Record del periodo seguono le date selezionate. I Record assoluti considerano tutto lo storico. Tocca la freccia di una categoria per consultarli.', 'Le sessioni GPS parziali restano nello storico. Al salvataggio scegli se includerle nei record. Puoi cambiare scelta o categoria dal menu ⋯ nei Dettagli della sessione, alla voce Categoria e record GPS.', 'I migliori 5 e 10 km usano intertempi chilometrici consecutivi. La velocità di punta viene rilevata sulle nuove sessioni quando il GPS fornisce campioni sufficienti, usando un valore sostenuto per almeno tre secondi. In Progressi per esercizio puoi scegliere distanza, passo o velocità per gli esercizi a distanza.'],
+    ['Passo e velocità GPS', 'Ogni sessione appare come un singolo punto. Leggi il passo medio in min/km sull’asse sinistro e la velocità media in km/h sull’asse destro. Toccando il punto vedi entrambi i valori e l’eventuale indicazione di rilevazione parziale. Il grafico Dislivello positivo mostra i metri di salita per sessione e segue periodo e categoria cardio. Il riepilogo indica quante sessioni hanno dati di quota.'],
+    ['Categorie e record cardio', 'In Cardio GPS apri il menu ⋯ e scegli Gestisci categorie cardio per creare, rinominare o archiviare una categoria. In Progressi il filtro Categoria cardio si applica al grafico GPS, ai totali e ai record per attività. I Record del periodo seguono le date selezionate. I Record assoluti considerano tutto lo storico. Il record di dislivello positivo indica la maggiore salita accumulata in una singola sessione ammessa ai record. Tocca la freccia di una categoria per consultarli.', 'Le sessioni GPS parziali restano nello storico. Al salvataggio scegli se includerle nei record. Puoi cambiare scelta o categoria dal menu ⋯ nei Dettagli della sessione, alla voce Categoria e record GPS.', 'I migliori 5 e 10 km usano intertempi chilometrici consecutivi. La velocità di punta viene rilevata sulle nuove sessioni quando il GPS fornisce campioni sufficienti, usando un valore sostenuto per almeno tre secondi. In Progressi per esercizio puoi scegliere distanza, passo o velocità per gli esercizi a distanza.'],
     ['Filtri e lettura dei grafici', 'Il periodo iniziale è il mese corrente. Puoi scegliere settimana, anno o un intervallo personalizzato. Il filtro Tipologia di Andamento non modifica il grafico GPS. Il raggruppamento iniziale è per sessione; puoi scegliere anche settimana e mese. I valori sulle tacche verticali sono interi, mentre l’etichetta del punto e Dati del grafico mantengono i decimali quando presenti.'],
     ['Misure dell’allenamento', 'Durata indica il tempo delle sessioni. Volume con carico somma kg × ripetizioni delle serie registrate. Per esempio, 50 kg × 8 ripetizioni contribuiscono 400 kg × rip. Ripetizioni a corpo libero conta quelle degli esercizi a ripetizioni o senza carico; tempo degli esercizi somma la durata delle serie a tempo e distanza. Distanza somma i km, mentre Giri di circuito somma i giri inseriti.', 'Per un circuito configurato come Un giro da ripetere, le misure del giro vengono moltiplicate per il numero di giri. Per esempio, 3 giri con 10 piegamenti e 15 squat producono 75 ripetizioni.'],
     ['Record personale', 'Seleziona un esercizio. Il record considera tutto lo storico della misura selezionata e il filtro per tipologia. Per gli esercizi con carico vince il peso maggiore; a parità di kg vince il numero maggiore di ripetizioni. Per esempio, 8 kg × 8 ripetizioni supera 8 kg × 6. Per il corpo libero, gli esercizi a tempo e quelli a distanza conta rispettivamente il massimo di ripetizioni, durata o km.', 'Il grafico della migliore serie giornaliera usa lo stesso criterio e mostra le giornate del periodo selezionato.']],
@@ -1906,7 +1978,7 @@ const infoSections = [
     ['Esportazione ICS', 'Nel menu di un appuntamento scegli Esporta ICS per scaricare il file. Aprilo con il calendario del telefono o del computer per importare l’evento nella relativa applicazione.']],
   ['dati', 'Dati', 'Salva, esporta e ripristina una copia del diario.',
     ['Personalizza interfaccia', 'In Dati → Personalizza interfaccia scegli quali sezioni tenere nella barra inferiore e quali card mostrare in Oggi. Ritrovi le sezioni nascoste sotto Altro. Le preferenze sono incluse nel backup JSON.'],
-    ['Backup JSON', 'Premi Backup JSON per scaricare una copia completa. Include schede e sessioni di allenamento, eventuale bozza e timer, programma settimanale, pesate, diario alimentare, piano settimanale e personalizzato, tipologie e assegnazioni delle giornate, preferiti, lista della spesa con spunte e voci ricorrenti, quantità risolte e appuntamenti.'],
+    ['Backup JSON', 'Premi Backup JSON per scaricare una copia completa. Include schede e sessioni di allenamento, eventuale bozza e timer, programma settimanale, pesate, dati GPS con dislivello e profilo altimetrico quando disponibili, diario alimentare, piano settimanale e personalizzato, tipologie e assegnazioni delle giornate, preferiti, lista della spesa con spunte e voci ricorrenti, quantità risolte e appuntamenti.'],
     ['Ripristino', 'In Ripristina da backup scegli un file JSON creato da FitLog. Dopo la conferma il file sostituisce i dati locali. Puoi usarlo anche per trasferire il diario a un altro browser o dispositivo. Conserva una copia su un percorso che saprai ritrovare.'],
     ['Esportazione CSV', 'Usa Esporta CSV per consultare i dati registrati in un foglio di calcolo. Per il ripristino completo del diario usa il backup JSON.'],
     ['Promemoria di backup', 'In Dati → Promemoria backup scegli Settimanale (7 giorni), Mensile (30 giorni) o Disattivato e salva l’impostazione. La frequenza scelta viene conservata nel backup.',
@@ -2370,6 +2442,8 @@ view.addEventListener('click', async event => {
     const item = { ...baseWorkout(), id: gps.id, date: gps.date, name: gps.activity, type: 'Cardio', elapsed: gps.seconds,
       gps: { meters: gps.meters, seconds: gps.seconds, splits: gps.splits, splitSeconds: gps.splitSeconds, partial: gps.partial,
         ...(gps.categoryId ? { categoryId: gps.categoryId } : {}), ...(gps.peakSpeed > 0 ? { peakSpeed: gps.peakSpeed } : {}),
+        ...(Number.isFinite(gps.ascent) ? { ascent: gps.ascent, descent: gps.descent } : {}),
+        ...(gps.elevationProfile?.length ? { elevationProfile: gps.elevationProfile } : {}),
         ...(gps.partial ? { recordPolicy } : {}) },
       exercises: [{ id: id(), name: gps.activity, group: '', rest: 0, metric: 'distance', sets: [{ ...baseSet(), distance: gps.meters / 1000, seconds: gps.seconds }] }] };
     if (!state.workouts.some(row => row.id === item.id)) state.workouts.push(item);

@@ -16,13 +16,16 @@ public class GpsService extends Service implements LocationListener {
     private JSONObject session;
     private long started;
     private double splitSeconds;
+    private double filteredAltitude, altitudeAnchor, altitudeDistance, sampledDistance;
+    private long altitudeTime;
+    private static final long ALTITUDE_GAP = 20_000_000_000L;
     private final java.util.ArrayDeque<Location> peakSamples = new java.util.ArrayDeque<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         public void run() {
             if (session != null) {
                 if (previous != null && SystemClock.elapsedRealtimeNanos() - previous.getElapsedRealtimeNanos() > 20_000_000_000L) {
-                    previous = null; put("partial", true); put("signal", "Segnale GPS perso"); put("speed", 0);
+                    previous = null; endAltitudeSegment(); put("partial", true); put("signal", "Segnale GPS perso"); put("speed", 0);
                 }
                 store(); updateNotice(); handler.postDelayed(this, 1000);
             }
@@ -63,9 +66,11 @@ public class GpsService extends Service implements LocationListener {
     private Notification notice() {
         Intent launch = new Intent(this, MainActivity.class);
         PendingIntent open = PendingIntent.getActivity(this, 1, launch, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        String distance = String.format(java.util.Locale.ITALY, "%.2f km", session.optDouble("meters", 0) / 1000);
+        String ascent = session.has("ascent") ? " · ↑ " + Math.round(session.optDouble("ascent", 0)) + " m" : "";
         return new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentTitle("FitLog · " + session.optString("activity", "Cardio"))
-            .setContentText(String.format(java.util.Locale.ITALY, "%.2f km · %s", session.optDouble("meters", 0) / 1000, session.optString("signal", "GPS")))
+            .setContentText(distance + ascent + " · " + session.optString("signal", "GPS"))
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).build();
     }
     private void updateNotice() { getSystemService(NotificationManager.class).notify(100, notice()); }
@@ -79,6 +84,7 @@ public class GpsService extends Service implements LocationListener {
         } catch (SecurityException | IllegalArgumentException e) { put("signal", "GPS non disponibile"); put("partial", true); }
     }
     private void pause() {
+        endAltitudeSegment();
         peakSamples.clear();
         put("accumulated", seconds()); started = 0;
         manager.removeUpdates(this); previous = null;
@@ -111,7 +117,7 @@ public class GpsService extends Service implements LocationListener {
     @Override public void onLocationChanged(Location location) {
         if (session == null || !"running".equals(session.optString("status"))) return;
         if (!location.hasAccuracy() || location.getAccuracy() > 25 || (SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos()) > 10_000_000_000L) {
-            put("signal", "Segnale GPS debole"); put("partial", true); previous = null; peakSamples.clear(); store(); return;
+            put("signal", "Segnale GPS debole"); put("partial", true); previous = null; endAltitudeSegment(); peakSamples.clear(); store(); return;
         }
         put("signal", "GPS attivo");
         put("speed", location.hasSpeed() ? Math.max(0, location.getSpeed() * 3.6) : 0);
@@ -119,7 +125,7 @@ public class GpsService extends Service implements LocationListener {
             double interval = (location.getElapsedRealtimeNanos() - previous.getElapsedRealtimeNanos()) / 1e9;
             double delta = previous.distanceTo(location);
             if (interval <= 0) return;
-            if (interval > 20 || delta / interval > 25) { put("partial", true); peakSamples.clear(); }
+            if (interval > 20 || delta / interval > 25) { put("partial", true); endAltitudeSegment(); peakSamples.clear(); }
             else if (delta >= Math.max(3, (previous.getAccuracy() + location.getAccuracy()) / 4)) {
                 double before = session.optDouble("meters", 0), after = before + delta;
                 JSONArray splits = session.optJSONArray("splits"); double current = seconds();
@@ -131,8 +137,54 @@ public class GpsService extends Service implements LocationListener {
                 put("meters", after); put("splitSeconds", splitSeconds);
             } else { recordPeak(location); store(); return; }
         }
+        recordAltitude(location);
         recordPeak(location);
         previous = location; store();
+    }
+    private void recordAltitude(Location location) {
+        long time = location.getElapsedRealtimeNanos();
+        if (time - altitudeTime > ALTITUDE_GAP) endAltitudeSegment();
+        double altitude = location.getAltitude();
+        if (!location.hasAltitude() || !Double.isFinite(altitude) || altitude < -15000 || altitude > 100000 ||
+            (location.hasVerticalAccuracy() && location.getVerticalAccuracyMeters() > 12)) return;
+        altitudeDistance = session.optDouble("meters", 0);
+        if (altitudeTime == 0) {
+            filteredAltitude = altitudeAnchor = altitude;
+            appendAltitudePoint(true);
+        } else {
+            filteredAltitude += .35 * (altitude - filteredAltitude);
+            double change = filteredAltitude - altitudeAnchor;
+            double ascent = session.optDouble("ascent", 0);
+            double descent = session.optDouble("descent", 0);
+            if (Math.abs(change) >= 4) {
+                ascent += Math.max(0, change);
+                descent += Math.max(0, -change);
+                altitudeAnchor = filteredAltitude;
+            }
+            put("ascent", ascent);
+            put("descent", descent);
+            if (altitudeDistance - sampledDistance >= 20) appendAltitudePoint(false);
+        }
+        altitudeTime = time;
+    }
+    private void appendAltitudePoint(boolean start) {
+        JSONArray profile = session.optJSONArray("elevationProfile");
+        if (profile == null) {
+            profile = new JSONArray();
+            put("elevationProfile", profile);
+        }
+        JSONObject point = new JSONObject();
+        try {
+            point.put("meters", altitudeDistance);
+            point.put("altitude", Math.round(filteredAltitude * 10) / 10.0);
+            if (start) point.put("start", true);
+        } catch (JSONException e) { throw new IllegalStateException(e); }
+        profile.put(point);
+        sampledDistance = altitudeDistance;
+    }
+    private void endAltitudeSegment() {
+        if (altitudeTime != 0 && altitudeDistance > sampledDistance) appendAltitudePoint(false);
+        altitudeTime = 0;
     }
     private void recordPeak(Location location) {
         long time = location.getElapsedRealtimeNanos();
@@ -150,7 +202,7 @@ public class GpsService extends Service implements LocationListener {
         double peak = minimum * 3.6;
         if (peak > session.optDouble("peakSpeed", 0)) put("peakSpeed", peak);
     }
-    @Override public void onProviderDisabled(String provider) { previous = null; peakSamples.clear(); if (session != null) { put("partial", true); put("signal", "GPS disattivato"); store(); } }
+    @Override public void onProviderDisabled(String provider) { previous = null; peakSamples.clear(); if (session != null) { endAltitudeSegment(); put("partial", true); put("signal", "GPS disattivato"); store(); } }
     @Override public void onProviderEnabled(String provider) { previous = null; }
     @Override public void onStatusChanged(String p, int s, Bundle e) {}
     @Override public IBinder onBind(Intent intent) { return null; }

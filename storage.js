@@ -91,6 +91,13 @@ const workout = value => entry(value, item =>
     Array.isArray(item.gps.splits) && item.gps.splits.every(number) && typeof item.gps.partial === 'boolean' &&
     (item.gps.categoryId === undefined || string(item.gps.categoryId)) &&
     (item.gps.peakSpeed === undefined || number(item.gps.peakSpeed)) &&
+    (item.gps.ascent === undefined || number(item.gps.ascent)) &&
+    (item.gps.descent === undefined || number(item.gps.descent)) &&
+    (item.gps.elevationProfile === undefined || (Array.isArray(item.gps.elevationProfile) &&
+      item.gps.elevationProfile.every((point, index, profile) => object(point) && number(point.meters) &&
+        point.meters <= item.gps.meters && (!index || point.meters >= profile[index - 1].meters) &&
+        Number.isFinite(point.altitude) && point.altitude >= -15000 && point.altitude <= 100000 &&
+        (point.start === undefined || typeof point.start === 'boolean')))) &&
     (item.gps.recordPolicy === undefined || ['pending', 'include', 'exclude'].includes(item.gps.recordPolicy)))) &&
   (item.programSlot === undefined || string(item.programSlot)));
 const food = value => entry(value, item => string(item.name) && optional(item.kcal, number) &&

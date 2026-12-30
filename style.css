@@ -164,7 +164,8 @@ textarea { resize: vertical; }
 .cardio-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin-block: .7rem; }
 .cardio-stats > div { background: #e8f3ed; border-radius: .65rem; padding: .65rem; min-width: 0; }
 .cardio-stats strong { display: block; color: #183c36; overflow-wrap: anywhere; }
-.cardio-history { width: 100%; }
+.cardio-elevation-value { display: inline-block; white-space: nowrap; overflow-wrap: normal; }
+.elevation-profile { margin-block: .65rem; }
 .card-menu-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
 .card-menu-heading > * { min-width: 0; overflow-wrap: anywhere; }
 .card-menu-heading > .action-menu { flex: none; }
@@ -195,7 +196,7 @@ textarea { resize: vertical; }
 .macro-chart-frame .point-label, .macro-statistics [data-chart-data] li { white-space: pre-line; }
 .cardio-best { display: grid; gap: .15rem; justify-items: start; margin-block: .75rem; padding: .65rem .85rem; border-inline-start: .25rem solid #a34a24; border-radius: .65rem; background: #fae4df; color: var(--ink); }
 .cardio-best strong { font-variant-numeric: tabular-nums; }
-.split-chart-bars { margin-block: .75rem; border: 1px solid var(--line); border-radius: .9rem; background: #f3f8f2; }
+.cardio-chart-panel { margin-block: .75rem; border: 1px solid var(--line); border-radius: .9rem; background: #f3f8f2; }
 .split-bar { fill: #51846f; }
 .split-bar-fastest { fill: #a34a24; }
 .split-bar-partial { fill: #76512d; }

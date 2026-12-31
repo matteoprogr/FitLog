@@ -280,6 +280,9 @@ textarea { resize: vertical; }
 .session-exercise-current { border-inline-start: .25rem solid var(--green); padding-inline-start: .85rem; }
 .session-set-current { background: var(--mint); }
 .workout-summary-controls { display: flex; align-items: center; gap: .65rem; }
+.circuit-round-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .65rem; margin-block: .65rem; }
+.circuit-round-status { margin: 0; }
+.circuit-round-controls label { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: .55rem; width: min(100%, 22rem); }
 .workout-summary-controls [data-action="complete-workout-sets"] { margin-inline-start: auto; }
 .workout-summary-icon { flex: none; width: 2.75rem; height: 2.75rem; padding: 0; }
 .workout-summary-icon svg { width: 1.3rem; height: 1.3rem; }

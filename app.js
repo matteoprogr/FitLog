@@ -630,8 +630,10 @@ function workoutExerciseBlocks(workout, renderExercise) {
 }
 
 const workoutStepKey = (exerciseId, setId) => JSON.stringify([exerciseId, setId]);
+const guidedCircuit = workout => workout.type === 'Circuito' && workout.circuitEntry === 'per-round' &&
+  Number.isSafeInteger(workout.rounds) && workout.rounds > 1;
 
-function workoutGuide(workout) {
+function workoutGuide(workout, reviewedRound) {
   const steps = workoutExerciseGroups(workout).flatMap(group => {
     const length = Math.max(1, ...group.map(exercise => exercise.sets.length));
     return Array.from({ length }, (_, index) => group.flatMap(exercise => {
@@ -639,18 +641,77 @@ function workoutGuide(workout) {
       return set || (index === 0 && !exercise.sets.length) ? [{ exercise, set }] : [];
     })).flat();
   });
-  const valid = new Set(steps.map(({ exercise, set }) => workoutStepKey(exercise.id, set?.id ?? null)));
-  const history = (workout.workoutProgress ?? []).filter(({ exerciseId, setId }) => valid.has(workoutStepKey(exerciseId, setId)));
-  const done = new Set(history.map(({ exerciseId, setId }) => workoutStepKey(exerciseId, setId)));
-  const pending = steps.filter(({ exercise, set }) => !exercise.skipped && !done.has(workoutStepKey(exercise.id, set?.id ?? null)));
-  const selected = pending.find(({ exercise, set }) => set && workout.selectedWorkoutSet?.exerciseId === exercise.id && workout.selectedWorkoutSet.setId === set.id);
-  const current = selected ?? pending[0];
-  return { current, done, history, pending };
+  const valid = new Set(workout.exercises.flatMap(exercise => [
+    workoutStepKey(exercise.id, null), ...exercise.sets.map(set => workoutStepKey(exercise.id, set.id))
+  ]));
+  const circuit = guidedCircuit(workout);
+  const history = (workout.workoutProgress ?? []).filter(({ exerciseId, setId, round }) =>
+    valid.has(workoutStepKey(exerciseId, setId)) && (circuit ? (round ?? 1) <= workout.rounds : round === undefined));
+  const byRound = new Map();
+  for (const step of history) {
+    const round = circuit ? step.round ?? 1 : null;
+    if (!byRound.has(round)) byRound.set(round, []);
+    byRound.get(round).push(step);
+  }
+  const stateForRound = round => {
+    const entries = byRound.get(round) ?? [];
+    const done = new Set(entries.map(({ exerciseId, setId }) => workoutStepKey(exerciseId, setId)));
+    const skipped = new Set(workout.exercises.filter(exercise =>
+      ((!circuit || round === 1) && exercise.skipped) || done.has(workoutStepKey(exercise.id, null))).map(exercise => exercise.id));
+    const pending = steps.filter(({ exercise, set }) => !skipped.has(exercise.id) && !done.has(workoutStepKey(exercise.id, set?.id ?? null)));
+    return { entries, done, skipped, pending };
+  };
+  let round = circuit ? 1 : null;
+  let progress = stateForRound(round);
+  while (circuit && steps.length && !progress.pending.length && round < workout.rounds) {
+    round++;
+    progress = stateForRound(round);
+  }
+  const automaticRound = round;
+  const finished = steps.length > 0 && !progress.pending.length;
+  const finishedRounds = circuit && steps.length ? round - Number(progress.pending.length > 0) +
+    [...byRound.keys()].filter(candidate => candidate > round && !stateForRound(candidate).pending.length).length : 0;
+  const reviewing = circuit && Number.isSafeInteger(reviewedRound) && reviewedRound > 0 && reviewedRound <= workout.rounds;
+  if (reviewing && reviewedRound !== round) {
+    round = reviewedRound;
+    progress = stateForRound(round);
+  }
+  const selection = workout.selectedWorkoutSet;
+  const selected = selection && (!circuit || (selection.round ?? 1) === round) ?
+    progress.pending.find(({ exercise, set }) => exercise.id === selection.exerciseId && set?.id === selection.setId) : null;
+  const visitedRounds = circuit ? [...new Set([1, automaticRound, round, ...byRound.keys()])].sort((a, b) => a - b) : [];
+  return { ...progress, current: selected ?? progress.pending[0], history, round, automaticRound, visitedRounds, finishedRounds, reviewing, finished };
 }
 
-function focusWorkoutAdvance(previousExercise) {
+function stopWorkoutClock(workout) {
+  workout.elapsed = elapsed(workout);
+  workout.started = null;
+}
+
+function saveCircuitSets(workout, guide) {
+  const entries = guide.history.filter(step => step.setId !== null);
+  const performed = new Map();
+  for (const { exerciseId, setId, round = 1, recordedSet } of entries) {
+    if (!performed.has(round)) performed.set(round, new Map());
+    performed.get(round).set(workoutStepKey(exerciseId, setId), recordedSet);
+  }
+  const rounds = [...new Set([...performed.keys(), ...guide.history.map(step => step.round ?? 1)])].sort((a, b) => a - b);
+  if (workout.exercises.some(exercise => exercise.skipped) && !rounds.includes(1)) rounds.unshift(1);
+  for (const exercise of workout.exercises) {
+    exercise.sets = rounds.flatMap(round => exercise.sets.map(set => {
+      const key = workoutStepKey(exercise.id, set.id);
+      const sets = performed.get(round);
+      return { ...(sets?.get(key) ?? set), id: id(), circuitRound: round, done: sets?.has(key) ?? false };
+    }));
+    delete exercise.skipped;
+  }
+  workout.circuitEntry = 'total';
+  workout.completedCircuitRounds = guide.finishedRounds;
+}
+
+function focusWorkoutAdvance(previousExercise, newRound = false) {
   const nextExercise = view.querySelector('.session-exercise-current');
-  if (nextExercise && nextExercise.dataset.exercise !== previousExercise.id) {
+  if (nextExercise && (newRound || nextExercise.dataset.exercise !== previousExercise?.id)) {
     const title = nextExercise.querySelector('summary');
     title.focus({ preventScroll: true });
     title.scrollIntoView({ block: 'center' });
@@ -659,25 +720,38 @@ function focusWorkoutAdvance(previousExercise) {
   view.querySelector('.session-set-current .series-check, .session-exercise-current .exercise-skip, #workout-guide-end')?.focus();
 }
 
+function closeRoundExercises() {
+  for (const card of view.querySelectorAll('.session-exercise[open]')) card.open = false;
+}
+
 function workoutOverview(item, kind) {
   const saved = kind === 'saved';
   const isRoutine = kind === 'routine';
   const active = kind === 'active';
   const past = kind === 'past';
-  const guide = active ? workoutGuide(item) : null;
+  const guide = active ? workoutGuide(item, sessionPreview?.circuitRound) : null;
   const clockLabel = item.started === null ? 'Riprendi allenamento' : 'Pausa allenamento';
-  const canUndoBulk = guide?.history.some(step => step.bulk === true);
-  const bulkLabel = canUndoBulk ? 'Annulla completamento in blocco' : 'Segna tutta la scheda come eseguita';
+  const bulkRounds = [...new Set(guide?.history.filter(step => step.bulk === true).map(step => step.round ?? 1))].sort((a, b) => b - a);
+  const canComplete = guide?.pending.some(({ set }) => set);
+  const undoRound = guide?.round && !canComplete ?
+    (guide.reviewing ? bulkRounds.find(round => round === guide.round) : bulkRounds[0]) : undefined;
+  const canUndoBulk = guide?.round ? undoRound !== undefined : bulkRounds.length > 0;
+  const bulkLabel = guide?.round ? canUndoBulk ? `Annulla completamento giro ${undoRound}` : `Completa giro ${guide.round}` :
+    canUndoBulk ? 'Annulla completamento in blocco' : 'Segna tutta la scheda come eseguita';
   const openExercises = new Set([...view.querySelectorAll('.session-exercise[open]')].map(row => row.dataset.exercise));
   const details = [
     ...(isRoutine ? [] : [['Data', dateLabel(item.date)]]), ['Tipologia', item.type], ['Esercizi', item.exercises.length],
     ...(saved ? [['Durata', duration(item)]] : []),
-    ...(item.type === 'Circuito' ? [['Giri', item.rounds], ['Serie registrate', item.circuitEntry === 'per-round' ? 'Un giro da ripetere' : 'Tutto il circuito']] : [])
+    ...(item.type === 'Circuito' ? [[item.completedCircuitRounds === undefined ? 'Giri' : 'Giri previsti', item.rounds],
+      ['Serie registrate', item.circuitEntry === 'per-round' ? 'Un giro da ripetere' : 'Tutto il circuito']] : []),
+    ...(saved && item.completedCircuitRounds !== undefined ? [['Giri terminati', `${item.completedCircuitRounds} di ${item.rounds}`]] : [])
   ];
   return `${intro(isRoutine ? 'Scheda di allenamento' : saved ? 'Dettagli sessione' : active ? 'Allenamento in corso' : 'Anteprima allenamento')}<div class="stack">
     <section class="card"><div class="card-menu-heading"><h2>${esc(item.name || 'Nuovo allenamento')}</h2>
       ${actionMenu('sessione',
         ...(active ? [button('Salva allenamento', 'save-active-preview')] : []),
+        ...(guide?.round ? bulkRounds.filter(round => round !== undoRound).map(round =>
+          button(`Annulla completamento giro ${round}`, 'undo-workout-round', round)) : []),
         button('Modifica', 'edit-session-preview'),
         ...(isRoutine ? [button('Salva versione', 'open-workout-version'), button('Esporta scheda JSON', 'export-routine', item.id)] : []),
         ...(saved && item.gps ? [button('Categoria e record GPS', 'open-gps-settings')] : []),
@@ -686,13 +760,23 @@ function workoutOverview(item, kind) {
       <dl class="session-summary">${details.map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
       ${item.note ? `<p class="meal-note">${esc(item.note)}</p>` : ''}
       ${past || active || saved ? '' : button('Inizia allenamento', 'begin-preview-workout', '', '')}
-      ${guide && !guide.current && item.exercises.length ? '<p><strong tabindex="-1" id="workout-guide-end">Nessuna serie da fare</strong></p>' : ''}
+      ${guide?.round ? `<div class="circuit-round-controls">
+        <p class="circuit-round-status" role="status"><strong tabindex="-1" id="workout-guide-end">${guide.current || guide.reviewing ?
+          `Giro ${guide.round} di ${item.rounds}` : `${guide.finishedRounds} di ${item.rounds} giri terminati`}</strong>
+          ${guide.current || guide.reviewing ? `<small> · ${guide.finishedRounds} di ${item.rounds} giri terminati</small>` : ''}</p>
+        <label>Visualizza giro <select id="workout-circuit-round">
+          <option value="">Segui il giro corrente</option>
+          ${guide.visitedRounds.map(round => `<option value="${round}" ${guide.reviewing && guide.round === round ? 'selected' : ''}>Giro ${round}</option>`).join('')}
+        </select></label>
+      </div>` :
+        guide && !guide.current && item.exercises.length ? '<p><strong tabindex="-1" id="workout-guide-end">Nessuna serie da fare</strong></p>' : ''}
       ${active ? `<div class="workout-summary-controls"><strong id="workout-clock">${clock(elapsed(item))}</strong>
         <button type="button" class="secondary workout-summary-icon" data-action="preview-clock" aria-label="${clockLabel}" title="${clockLabel}">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${item.started === null ? '<path d="M8 5v14l11-7z"/>' : '<path d="M7 5h4v14H7zM14 5h4v14h-4z"/>'}</svg>
         </button>
-        ${canUndoBulk || guide.pending.some(({ set }) => set) ? `
-        <button type="button" class="workout-summary-icon${canUndoBulk ? ' secondary' : ''}" data-action="complete-workout-sets" aria-label="${bulkLabel}" title="${bulkLabel}">
+        ${canUndoBulk || canComplete ? `
+        <button type="button" class="workout-summary-icon${canUndoBulk ? ' secondary' : ''}" data-action="${undoRound === undefined ? 'complete-workout-sets' : 'undo-workout-round'}"
+          data-key="${undoRound ?? ''}" aria-label="${bulkLabel}" title="${bulkLabel}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="${canUndoBulk ? 'm9 4-5 5 5 5M4 9h10a5 5 0 0 1 0 10h-3' : 'm3 7 2 2 4-4m-6 10 2 2 4-4M13 8h8m-8 8h8'}"/>
           </svg>
@@ -716,7 +800,7 @@ function workoutOverview(item, kind) {
     ${workoutExerciseBlocks(item, (exercise, paired) => {
       const sets = saved && !exercise.sets.some(set => set.done !== undefined) ? completed(exercise) : exercise.sets;
       const current = guide?.current?.exercise === exercise;
-      const skipped = exercise.skipped || Boolean(guide?.done.has(workoutStepKey(exercise.id, null)));
+      const skipped = guide ? guide.skipped.has(exercise.id) : exercise.skipped;
       const doneCount = sets.filter(set => active ? guide.done.has(workoutStepKey(exercise.id, set.id)) : set.done === true).length;
       const recovery = active && exercise.rest > 0;
       const skipAction = active && (skipped || !sets.length || doneCount < sets.length);
@@ -735,6 +819,7 @@ function workoutOverview(item, kind) {
             const currentSet = current && guide.current.set === set;
             const done = guide?.done.has(workoutStepKey(exercise.id, set.id));
             return `<tr data-set="${esc(set.id)}"${active && !done && !skipped ? ' data-action="select-workout-set" tabindex="0"' : ''}${currentSet ? ' class="session-set-current" aria-current="step"' : ''}><th scope="row">${index + 1}
+          ${saved && set.circuitRound ? `<small>Giro ${set.circuitRound}</small>` : ''}
           ${currentSet ? '<small>Corrente</small>' : ''}
           ${(skipped && active && !done) || (saved && set.done === false) ? `<small>${skipped ? 'Saltata' : 'Non eseguita'}</small>` : ''}
           ${set.kind && set.kind !== 'Normale' ? `<small>${esc(set.kind)}</small>` : ''}${set.rir != null && set.rir !== '' ? `<small>RIR ${esc(set.rir)}</small>` : set.rpe !== '' ? `<small>RPE ${esc(set.rpe)}</small>` : ''}</th>
@@ -874,7 +959,7 @@ function workoutForm(item, isRoutine, previewMode = '') {
         <label>Le serie registrate coprono <select name="circuit-entry">${options({
           total: 'Tutto il circuito', 'per-round': 'Un giro da ripetere'
         }, item.circuitEntry ?? 'total')}</select></label>
-        ${item.circuitEntry === 'per-round' ? '<small>Le misure delle serie saranno moltiplicate per il numero di giri.</small>' : ''}</div>` : ''}
+        ${item.circuitEntry === 'per-round' ? '<small>Inserisci le serie di un giro. Durante un circuito guidato di più giri, FitLog registra le serie di ogni giro separatamente.</small>' : ''}</div>` : ''}
       ${isRoutine || previewMode === 'planned' ? '' : `<div class="fields">${numeric('Tempo accumulato (min, modificabile)', 'minutes', Math.round(item.elapsed / .6) / 100, 0, 'any')}</div>`}
       <label>Note <textarea name="note" rows="2">${esc(item.note)}</textarea></label>
       </section>
@@ -959,9 +1044,13 @@ function draftFrom(source) {
   delete copy.gps;
   delete copy.workoutProgress;
   delete copy.selectedWorkoutSet;
+  delete copy.completedCircuitRounds;
   for (const exercise of copy.exercises) {
     delete exercise.skipped;
-    for (const set of exercise.sets) delete set.done;
+    for (const set of exercise.sets) {
+      delete set.done;
+      delete set.circuitRound;
+    }
   }
   return copy;
 }
@@ -995,9 +1084,10 @@ function saveCompletedWorkout(item, guided = false) {
   item.elapsed = elapsed(item);
   item.started = null;
   if (guided) {
-    const { done } = workoutGuide(item);
-    for (const exercise of item.exercises) {
-      for (const set of exercise.sets) set.done = done.has(workoutStepKey(exercise.id, set.id));
+    const guide = workoutGuide(item);
+    if (guide.round) saveCircuitSets(item, guide);
+    else for (const exercise of item.exercises) {
+      for (const set of exercise.sets) set.done = guide.done.has(workoutStepKey(exercise.id, set.id));
     }
   }
   delete item.workoutProgress;
@@ -1856,7 +1946,7 @@ const progressMetrics = {
   duration: ['Durata', 'min', row => row.elapsed / 60],
   volume: ['Volume con carico', 'kg × rip.', volume],
   reps: ['Ripetizioni a corpo libero', 'rip.', bodyReps],
-  rounds: ['Giri di circuito', 'giri', row => row.rounds],
+  rounds: ['Giri di circuito', 'giri', row => row.completedCircuitRounds ?? row.rounds],
   exerciseTime: ['Tempo degli esercizi', 'min', row => exerciseTime(row) / 60],
   distance: ['Distanza', 'km', distance]
 };
@@ -2311,8 +2401,9 @@ const infoSections = [
   ['allenamenti', 'Allenamenti', 'Crea schede, pianifica le sessioni e registra gli esercizi.',
     ['Cardio GPS', 'Nell’app Android apri Cardio GPS con la freccia, scegli corsa, camminata o bicicletta e premi Avvia GPS consentendo la posizione precisa. Chiudendo la card la registrazione continua e lo stato resta accanto al titolo. Puoi mettere in pausa, riprendere e terminare anche una sessione svolta con schermo spento. Salva allenamento registra distanza, durata, passo, velocità media e tempi dei singoli chilometri nello storico. Quando il GPS fornisce misure di quota sufficienti, FitLog stima salita e discesa in metri. La notifica GPS mostra i metri di salita accanto ai chilometri quando il dato è disponibile e Android consente di vedere la notifica a schermo bloccato. Nello storico trovi distanza, dislivello con salita e discesa, chilometro più veloce e passo medio. Dal menu ⋯ scegli Dettagli per vedere tutti i dati e i grafici nella sezione Dettagli GPS. Apri Profilo altimetrico per vedere la quota lungo il percorso. I tratti senza campioni sufficienti possono lasciare interruzioni nel profilo.'],
     ['Anteprima e avvio', 'Avvia ora, Avvia da Schede o Programma settimanale e Duplica aprono un’anteprima con il riepilogo e gli esercizi. Tocca la freccia di un esercizio per leggere le serie. Nel menu ⋯ trovi Modifica e Indietro. Le modifiche fatte qui valgono per la sessione. Inizia allenamento fa partire il cronometro nella stessa vista.'],
-    ['Allenamento in corso', 'Le icone Pausa e Riprendi sono accanto al cronometro. La lista con doppia spunta, in basso a destra nel riepilogo, segna come eseguite tutte le serie rimanenti dopo la conferma. Dopo la conferma, nello stesso punto compare la freccia di annullamento. Toccala per annullare il completamento in blocco e conservare le spunte manuali. Gli esercizi saltati conservano le spunte già registrate. Nel menu ⋯ del riepilogo trovi Salva allenamento, Modifica, Indietro e Scarta bozza. Applica modifiche ti riporta al riepilogo. Usa Riprendi dall’elenco per ritrovare la sessione in corso.'],
+    ['Allenamento in corso', 'Le icone Pausa e Riprendi sono accanto al cronometro. Il cronometro si ferma automaticamente quando tutte le serie sono eseguite o saltate. La lista con doppia spunta, in basso a destra nel riepilogo, segna come eseguite tutte le serie rimanenti dopo la conferma. Dopo la conferma, nello stesso punto compare la freccia di annullamento. Toccala per annullare il completamento in blocco e conservare le spunte manuali. Gli esercizi saltati conservano le spunte già registrate. Nel menu ⋯ del riepilogo trovi Salva allenamento, Modifica, Indietro e Scarta bozza. Applica modifiche ti riporta al riepilogo. Usa Riprendi dall’elenco per ritrovare la sessione in corso.'],
     ['Guida alle serie', 'Durante l’allenamento FitLog evidenzia l’esercizio e la serie correnti. Per scegliere un’altra serie ancora da fare, apri la card dell’esercizio e tocca la sua riga. Usa il cerchio a destra per segnare la serie come eseguita o togliere la spunta. Quando completi la serie corrente, la guida torna alla prima serie ancora da fare, alternando gli esercizi nelle superserie. Se la guida passa a un altro esercizio, porta in vista il suo titolo e chiude la card precedente se tutte le sue serie sono eseguite.', 'Se hai impostato un recupero, la spunta avvia il conto alla rovescia accanto all’icona del timer. Puoi avviarlo anche toccando l’icona.', 'Salta o Ripristina è a destra del nome anche quando la card è chiusa. A card aperta, l’icona è sotto il timer oppure in alto a destra se l’esercizio è senza recupero. Salta esercizio chiude la card e porta in vista il prossimo esercizio da fare. Le serie già spuntate continuano a contare. La serie corrente, le spunte e i salti si conservano nella bozza. Al salvataggio, volume e record usano solo le serie spuntate con dati registrati.'],
+    ['Circuiti a più giri', 'Con Un giro da ripetere, l’allenamento mostra il giro corrente. Quando tutte le serie sono spuntate o saltate, FitLog passa al giro successivo con nuove spunte. Il salto vale solo per quel giro. Il cronometro continua tra un giro e l’altro e si ferma alla fine dell’ultimo giro. La bozza conserva il punto raggiunto. Usa Visualizza giro per controllare o correggere un giro già iniziato. Le spunte degli altri giri restano salvate. Scegli Segui il giro corrente per riprendere l’avanzamento automatico.', 'La doppia spunta è disponibile dall’inizio di ogni giro e lo completa dopo la conferma. Dal menu ⋯ puoi annullare le spunte aggiunte in blocco a un singolo giro, mantenendo quelle manuali. Quando non ci sono altre serie da completare, la freccia offre lo stesso annullamento per l’ultimo giro completato in blocco.', 'Se salvi prima dell’ultimo giro, FitLog include le serie eseguite anche nel giro parziale. Nei dettagli storici trovi il giro di ogni serie.'],
     ['Registrare una sessione passata', 'Usa Registra a posteriori oppure seleziona un giorno passato nel Programma settimanale. Per una scheda ancora da registrare, il pulsante Registra sessione si trova sotto il nome e il riepilogo. Nel menu ⋯ dell’anteprima scegli Modifica per inserire i dati senza avviare il cronometro.'],
     ['Schede e programma', 'Nel menu ⋯ della card Schede trovi Progettazione schede e Importa scheda o programma. Dal menu ⋯ di una singola scheda, Dettagli apre la sua anteprima. Da lì puoi scegliere Inizia allenamento per usarla oppure Modifica nel menu ⋯ per aggiornare la scheda salvata.', 'Nel Programma settimanale seleziona il giorno e apri Assegna una scheda con la freccia. Puoi assegnare più schede allo stesso giorno e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente. Le sessioni sono legate alla data scelta.'],
     ['Progettazione schede', 'Da Allenamenti, apri il menu ⋯ di Schede e scegli Progettazione schede. Cerca per nome, attrezzatura o muscolo nel Catalogo esercizi, oppure crea un esercizio personalizzato. Se hai già una scheda, apri Dettagli e scegli Modifica dal menu ⋯. Nell’editor apri Collega esercizi al catalogo e scegli la voce corrispondente per ciascun esercizio. FitLog suggerisce ogni voce che condivide almeno una parola di tre o più caratteri con il nome dell’esercizio, anche nei sinonimi. Le corrispondenze esatte compaiono per prime. Puoi usare anche il campo Profilo muscolare nella singola card. Salva la scheda per conservare i collegamenti. Su desktop trovi l’editor a sinistra e catalogo e analisi a destra.', 'Analisi della seduta mostra il tonnellaggio delle serie di lavoro, il numero di serie, la durata stimata e il volume per muscolo. Le serie dirette valgono una serie per muscolo primario. Per i secondari il calcolo applica le frazioni del profilo. Le serie di riscaldamento contano nella durata. Il backup include gli esercizi personalizzati e i collegamenti al catalogo.'],
@@ -2341,7 +2432,7 @@ const infoSections = [
     ['Passo e velocità GPS', 'Ogni sessione appare come un singolo punto. Leggi il passo medio in min/km sull’asse sinistro e la velocità media in km/h sull’asse destro. Toccando il punto vedi entrambi i valori e l’eventuale indicazione di rilevazione parziale. Il grafico Dislivello positivo mostra i metri di salita per sessione e segue periodo e categoria cardio. Il riepilogo indica quante sessioni hanno dati di quota.'],
     ['Categorie e record cardio', 'In Cardio GPS apri il menu ⋯ e scegli Gestisci categorie cardio per creare, rinominare o archiviare una categoria. In Progressi il filtro Categoria cardio si applica al grafico GPS, ai totali e ai record per attività. I Record del periodo seguono le date selezionate. I Record assoluti considerano tutto lo storico. Il record di dislivello positivo indica la maggiore salita accumulata in una singola sessione ammessa ai record. Tocca la freccia di una categoria per consultarli.', 'Le sessioni GPS parziali restano nello storico. Al salvataggio scegli se includerle nei record. Puoi cambiare scelta o categoria dal menu ⋯ nei Dettagli della sessione, alla voce Categoria e record GPS.', 'I migliori 5 e 10 km usano intertempi chilometrici consecutivi. La velocità di punta viene rilevata sulle nuove sessioni quando il GPS fornisce campioni sufficienti, usando un valore sostenuto per almeno tre secondi. In Progressi per esercizio puoi scegliere distanza, passo o velocità per gli esercizi a distanza.'],
     ['Filtri e lettura dei grafici', 'Il periodo iniziale è il mese corrente. Puoi scegliere settimana, anno o un intervallo personalizzato. Il filtro Tipologia di Andamento non modifica il grafico GPS. Il raggruppamento iniziale è per sessione; puoi scegliere anche settimana e mese. I valori sulle tacche verticali sono interi, mentre l’etichetta del punto e Dati del grafico mantengono i decimali quando presenti.'],
-    ['Misure dell’allenamento', 'Durata indica il tempo delle sessioni. Volume con carico somma kg × ripetizioni delle serie registrate. Per esempio, 50 kg × 8 ripetizioni contribuiscono 400 kg × rip. Ripetizioni a corpo libero conta quelle degli esercizi a ripetizioni o senza carico; tempo degli esercizi somma la durata delle serie a tempo e distanza. Distanza somma i km, mentre Giri di circuito somma i giri inseriti.', 'Per un circuito configurato come Un giro da ripetere, le misure del giro vengono moltiplicate per il numero di giri. Per esempio, 3 giri con 10 piegamenti e 15 squat producono 75 ripetizioni.'],
+    ['Misure dell’allenamento', 'Durata indica il tempo delle sessioni. Volume con carico somma kg × ripetizioni delle serie registrate. Per esempio, 50 kg × 8 ripetizioni contribuiscono 400 kg × rip. Ripetizioni a corpo libero conta quelle degli esercizi a ripetizioni o senza carico; tempo degli esercizi somma la durata delle serie a tempo e distanza. Distanza somma i km, mentre Giri di circuito somma i giri inseriti.', 'Per le schede e le registrazioni manuali con Un giro da ripetere, le misure inserite per giro vengono moltiplicate per il numero di giri. Nei circuiti guidati con più giri, FitLog somma le serie effettivamente spuntate.'],
     ['Record personale', 'Seleziona un esercizio. Il record considera tutto lo storico della misura selezionata e il filtro per tipologia. Per gli esercizi con carico vince il peso maggiore; a parità di kg vince il numero maggiore di ripetizioni. Per esempio, 8 kg × 8 ripetizioni supera 8 kg × 6. Per il corpo libero, gli esercizi a tempo e quelli a distanza conta rispettivamente il massimo di ripetizioni, durata o km.', 'Il grafico della migliore serie giornaliera usa lo stesso criterio e mostra le giornate del periodo selezionato.']],
   ['agenda', 'Agenda', 'Organizza gli appuntamenti e trasferiscili al calendario.',
     ['Inserimento e gestione', 'Apri Nuovo appuntamento con la freccia. Inserisci titolo, data, ora, luogo facoltativo e note, quindi premi Salva appuntamento. Gli appuntamenti sono divisi tra prossimi e passati. Dal menu ⋯ puoi correggerli o eliminarli. I prossimi tre compaiono anche in Oggi.'],
@@ -2981,37 +3072,45 @@ view.addEventListener('click', async event => {
       if (sessionPreview?.kind !== 'active' || !state.draft) return;
       const draft = state.draft;
       const [exercise, set] = findSet(trigger, draft);
-      if (!exercise || !set || exercise.skipped || workoutGuide(draft).done.has(workoutStepKey(exercise.id, set.id))) return;
-      draft.selectedWorkoutSet = { exerciseId: exercise.id, setId: set.id };
+      const { round, pending } = workoutGuide(draft, sessionPreview.circuitRound);
+      if (!exercise || !set || !pending.some(step => step.exercise === exercise && step.set === set)) return;
+      draft.selectedWorkoutSet = { exerciseId: exercise.id, setId: set.id, ...(round ? { round } : {}) };
       persist();
       render();
       return view.querySelector('.session-set-current')?.focus({ preventScroll: true });
     }
     case 'toggle-set-done': {
       if (sessionPreview?.kind !== 'active' || !state.draft) return;
-      const { current, history } = workoutGuide(state.draft);
-      const [exercise, set] = findSet(trigger, state.draft);
-      if (!exercise || !set || exercise.skipped) return;
-      const index = history.findIndex(step => step.exerciseId === exercise.id && step.setId === set.id);
+      const draft = state.draft;
+      const { current, history, entries, round, skipped } = workoutGuide(draft, sessionPreview.circuitRound);
+      const [exercise, set] = findSet(trigger, draft);
+      if (!exercise || !set || skipped.has(exercise.id)) return;
+      const index = history.indexOf(entries.find(step => step.exerciseId === exercise.id && step.setId === set.id));
       if (index >= 0) history.splice(index, 1);
-      else history.push({ exerciseId: exercise.id, setId: set.id });
-      state.draft.workoutProgress = history;
-      if (index < 0 && state.draft.selectedWorkoutSet?.exerciseId === exercise.id && state.draft.selectedWorkoutSet.setId === set.id) {
-        delete state.draft.selectedWorkoutSet;
+      else history.push({ exerciseId: exercise.id, setId: set.id, ...(round ? { round, recordedSet: { ...set } } : {}) });
+      draft.workoutProgress = history;
+      if (index < 0 && draft.selectedWorkoutSet?.exerciseId === exercise.id && draft.selectedWorkoutSet.setId === set.id) {
+        delete draft.selectedWorkoutSet;
+      }
+      const next = workoutGuide(draft, sessionPreview.circuitRound);
+      const newRound = next.round !== round;
+      if (next.finished) stopWorkoutClock(draft);
+      if (newRound) {
+        delete draft.selectedWorkoutSet;
+        closeRoundExercises();
       }
       persist();
-      if (index < 0 && exercise.rest > 0) {
+      if (index < 0 && exercise.rest > 0 && !sessionPreview.circuitRound) {
         timer.recover(exercise.rest, { workoutId: state.draft.id, exerciseId: exercise.id });
       }
       const advanced = index < 0 && current?.exercise === exercise && current.set === set;
-      if (advanced) {
-        const { current: next, done } = workoutGuide(state.draft);
-        if (next && next.exercise !== exercise && exercise.sets.every(row => done.has(workoutStepKey(exercise.id, row.id)))) {
+      if (advanced && !newRound) {
+        if (next.current && next.current.exercise !== exercise && exercise.sets.every(row => next.done.has(workoutStepKey(exercise.id, row.id)))) {
           trigger.closest('details').open = false;
         }
       }
       render();
-      if (advanced) return focusWorkoutAdvance(exercise);
+      if (advanced || newRound) return focusWorkoutAdvance(exercise, newRound);
       const selector = `[data-exercise="${CSS.escape(exercise.id)}"] [data-set="${CSS.escape(set.id)}"] .series-check`;
       return view.querySelector(selector)?.focus();
     }
@@ -3020,48 +3119,76 @@ view.addEventListener('click', async event => {
       const draft = state.draft;
       const [exercise] = findSet(trigger, draft);
       if (!exercise) return;
-      const { history, done } = workoutGuide(draft);
-      const restoring = exercise.skipped || done.has(workoutStepKey(exercise.id, null));
-      if (restoring) delete exercise.skipped;
-      else {
-        exercise.skipped = true;
+      const { history, entries, round, skipped } = workoutGuide(draft, sessionPreview.circuitRound);
+      const restoring = skipped.has(exercise.id);
+      const skipEntry = entries.find(step => step.exerciseId === exercise.id && step.setId === null);
+      draft.workoutProgress = history.filter(step => step !== skipEntry);
+      if (restoring) {
+        if (!round || round === 1) delete exercise.skipped;
+      } else {
+        if (round) draft.workoutProgress.push({ exerciseId: exercise.id, setId: null, round });
+        else exercise.skipped = true;
         if (draft.selectedWorkoutSet?.exerciseId === exercise.id) delete draft.selectedWorkoutSet;
         const card = trigger.closest('details.session-exercise');
         if (card) card.open = false;
       }
-      draft.workoutProgress = history.filter(step => step.exerciseId !== exercise.id || step.setId !== null);
+      const next = workoutGuide(draft, sessionPreview.circuitRound);
+      const newRound = next.round !== round;
+      if (next.finished) stopWorkoutClock(draft);
+      if (newRound) {
+        delete draft.selectedWorkoutSet;
+        closeRoundExercises();
+      }
       persist();
       render();
-      if (!restoring) return focusWorkoutAdvance(exercise);
+      if (!restoring || newRound) return focusWorkoutAdvance(exercise, newRound);
       const selector = `[data-preview-exercise="${CSS.escape(exercise.id)}"] :is(details[open], .collapsed-skip-action) .exercise-skip`;
       return view.querySelector(selector)?.focus();
     }
     case 'complete-workout-sets': {
       if (sessionPreview?.kind !== 'active' || !state.draft) return;
       const draft = state.draft;
-      const { history, pending } = workoutGuide(draft);
-      if (history.some(step => step.bulk === true)) {
+      const { history, pending, round } = workoutGuide(draft, sessionPreview.circuitRound);
+      if (!round && history.some(step => step.bulk === true)) {
         draft.workoutProgress = history.filter(step => step.bulk !== true);
         saveAndRender('Completamento in blocco annullato.');
         return view.querySelector('[data-action="complete-workout-sets"]')?.focus({ preventScroll: true });
       }
-      const completed = pending.filter(({ set }) => set).map(({ exercise, set }) => ({ exerciseId: exercise.id, setId: set.id, bulk: true }));
+      const completed = pending.filter(({ set }) => set).map(({ exercise, set }) =>
+        ({ exerciseId: exercise.id, setId: set.id, bulk: true, ...(round ? { round, recordedSet: { ...set } } : {}) }));
       if (!completed.length) return;
-      if (!await confirmAction(trigger, 'Segnare tutta la scheda come eseguita?', 'Segna tutte come eseguite',
+      if (!await confirmAction(trigger, round ? `Completare il giro ${round}?` : 'Segnare tutta la scheda come eseguita?',
+        round ? 'Completa giro' : 'Segna tutte come eseguite',
         'Verranno spuntate le serie ancora da fare degli esercizi non saltati.')) return;
       if (sessionPreview?.kind !== 'active' || state.draft !== draft) return;
       draft.workoutProgress = history.concat(completed);
       delete draft.selectedWorkoutSet;
-      return saveAndRender('Serie segnate come eseguite.');
+      const next = workoutGuide(draft, sessionPreview.circuitRound);
+      const newRound = next.round !== round;
+      if (next.finished) stopWorkoutClock(draft);
+      if (newRound) closeRoundExercises();
+      saveAndRender(round && newRound ? `Giro ${round} terminato.` : 'Serie segnate come eseguite.');
+      if (round && (newRound || !next.current)) requestAnimationFrame(() => focusWorkoutAdvance(null, newRound));
+      return;
+    }
+    case 'undo-workout-round': {
+      if (sessionPreview?.kind !== 'active' || !state.draft) return;
+      const draft = state.draft;
+      const { history, round } = workoutGuide(draft, sessionPreview.circuitRound);
+      const undoRound = Number(key);
+      if (!round || !history.some(step => step.bulk === true && (step.round ?? 1) === undoRound)) return;
+      draft.workoutProgress = history.filter(step => step.bulk !== true || (step.round ?? 1) !== undoRound);
+      delete draft.selectedWorkoutSet;
+      const newRound = workoutGuide(draft, sessionPreview.circuitRound).round !== round;
+      if (newRound) closeRoundExercises();
+      saveAndRender(`Completamento del giro ${undoRound} annullato.`);
+      return focusWorkoutAdvance(null, newRound);
     }
     case 'preview-clock': {
       if (sessionPreview?.kind !== 'active' || !state.draft) return;
       const draft = state.draft;
       if (draft.started === null) draft.started = Date.now();
-      else {
-        draft.elapsed = elapsed(draft);
-        draft.started = null;
-      }
+      else stopWorkoutClock(draft);
       persist();
       render();
       return view.querySelector('[data-action="preview-clock"]')?.focus({ preventScroll: true });
@@ -3610,6 +3737,14 @@ view.addEventListener('input', ({ target }) => {
 });
 
 view.addEventListener('change', ({ target }) => {
+  if (target.id === 'workout-circuit-round' && sessionPreview?.kind === 'active' && state.draft) {
+    const round = Number(target.value);
+    if (round && !workoutGuide(state.draft, sessionPreview.circuitRound).visitedRounds.includes(round)) return;
+    sessionPreview.circuitRound = round || undefined;
+    closeRoundExercises();
+    render();
+    return $('#workout-circuit-round')?.focus({ preventScroll: true });
+  }
   if (target.matches('.routine-designer [data-exercise-link]')) {
     const key = target.dataset.exerciseLink;
     const exercise = activeWorkout()?.exercises.find(row => row.id === key);
@@ -4003,8 +4138,9 @@ view.addEventListener('submit', async event => {
     item.exercises.forEach(row => { row.name = clean(row.name); });
     if (editingPreview && ['planned', 'active'].includes(sessionPreview.kind)) {
       if (sessionPreview.kind === 'active') {
-        const { current, history } = workoutGuide(item);
+        const { current, history, finished } = workoutGuide(item, sessionPreview.circuitRound);
         item.workoutProgress = history;
+        if (finished) stopWorkoutClock(item);
         if (item.selectedWorkoutSet && (current?.exercise.id !== item.selectedWorkoutSet.exerciseId || current.set?.id !== item.selectedWorkoutSet.setId)) {
           delete item.selectedWorkoutSet;
         }

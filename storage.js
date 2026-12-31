@@ -76,7 +76,8 @@ const catalogEntry = value => isCatalogProfile(value) && value.id.startsWith('cu
 const set = value => entry(value, item =>
   ['load', 'reps', 'seconds', 'distance', 'rpe'].every(key => item[key] === '' || number(item[key])) &&
   (item.rir === undefined || item.rir === '' || (number(item.rir) && item.rir <= 10)) &&
-  (item.done === undefined || typeof item.done === 'boolean'));
+  (item.done === undefined || typeof item.done === 'boolean') &&
+  (item.circuitRound === undefined || (Number.isSafeInteger(item.circuitRound) && item.circuitRound > 0)));
 const designSettings = value => object(value) &&
   optional(value.minRecoveryDays, days => Number.isInteger(days) && days >= 1 && days <= 7) &&
   optional(value.maxSessionMinutes, minutes => Number.isSafeInteger(minutes) && minutes > 0) &&
@@ -96,9 +97,13 @@ const workout = value => entry(value, item =>
   optional(item.started, number) && list(item.exercises, exercise) &&
   (item.workoutProgress === undefined || (Array.isArray(item.workoutProgress) && item.workoutProgress.every(step =>
     object(step) && string(step.exerciseId) && Boolean(step.exerciseId) && optional(step.setId, string) &&
+    (step.round === undefined || (Number.isSafeInteger(step.round) && step.round > 0)) &&
+    (step.recordedSet === undefined || (step.recordedSet?.id === step.setId && set(step.recordedSet))) &&
     (step.bulk === undefined || typeof step.bulk === 'boolean')))) &&
   (item.selectedWorkoutSet === undefined || (object(item.selectedWorkoutSet) &&
-    string(item.selectedWorkoutSet.exerciseId) && string(item.selectedWorkoutSet.setId))) &&
+    string(item.selectedWorkoutSet.exerciseId) && string(item.selectedWorkoutSet.setId) &&
+    (item.selectedWorkoutSet.round === undefined || (Number.isSafeInteger(item.selectedWorkoutSet.round) && item.selectedWorkoutSet.round > 0)))) &&
+  (item.completedCircuitRounds === undefined || (Number.isSafeInteger(item.completedCircuitRounds) && item.completedCircuitRounds >= 0)) &&
   item.exercises.every(row => row.supersetPartner == null || item.exercises.some(partner =>
     partner !== row && partner.id === row.supersetPartner && partner.supersetPartner === row.id)) &&
   (item.circuitEntry === undefined || ['total', 'per-round'].includes(item.circuitEntry)) &&

@@ -24,6 +24,7 @@ export const stockExercises = [
   stock('bench-press', 'Panca piana con bilanciere', 'Bilanciere', 'load', ['chest'], { shoulders: .5, triceps: .5 }, ['panca piana', 'bench press']),
   stock('dumbbell-bench-press', 'Panca piana con manubri', 'Manubri', 'load', ['chest'], { shoulders: .5, triceps: .5 }, ['panca manubri', 'flat dumbbell press', 'dumbbell bench press']),
   stock('machine-chest-press', 'Chest press alla macchina', 'Macchina', 'load', ['chest'], { shoulders: .5, triceps: .5 }, ['chest press', 'machine chest press']),
+  stock('incline-machine-chest-press', 'Chest press inclinata alla macchina', 'Macchina', 'load', ['chest'], { shoulders: .5, triceps: .5 }, ['upper chest press', 'incline chest press', 'incline machine chest press']),
   stock('incline-press', 'Panca inclinata con manubri', 'Manubri', 'load', ['chest'], { shoulders: .5, triceps: .5 }, ['incline dumbbell press']),
   stock('chest-fly', 'Croci ai cavi', 'Cavi', 'load', ['chest'], {}, ['cable fly']),
   stock('push-up', 'Piegamenti sulle braccia', 'Corpo libero', 'reps', ['chest'], { shoulders: .5, triceps: .5 }, ['push up', 'push-up', 'flessioni']),
@@ -33,7 +34,7 @@ export const stockExercises = [
   stock('lat-pulldown', 'Lat machine', 'Macchina', 'load', ['lats'], { biceps: .5, upperBack: .5 }, ['lat pulldown']),
   stock('barbell-row', 'Rematore con bilanciere', 'Bilanciere', 'load', ['upperBack', 'lats'], { biceps: .5, lowerBack: .5 }, ['barbell row']),
   stock('one-arm-dumbbell-row', 'Rematore a un braccio con manubrio', 'Manubrio', 'load', ['upperBack', 'lats'], { biceps: .5, shoulders: .25 }, ['rematore manubrio', 'rematore con manubrio', 'rematore unilaterale', 'one-arm dumbbell row']),
-  stock('cable-row', 'Rematore al cavo', 'Cavi', 'load', ['upperBack', 'lats'], { biceps: .5 }, ['pulley', 'cable row']),
+  stock('cable-row', 'Rematore al cavo', 'Cavi', 'load', ['upperBack', 'lats'], { biceps: .5 }, ['pulley', 'low pulley', 'cable row']),
   stock('overhead-press', 'Military press', 'Bilanciere', 'load', ['shoulders'], { triceps: .5 }, ['overhead press', 'lento avanti']),
   stock('seated-dumbbell-shoulder-press', 'Shoulder press con manubri da seduti', 'Manubri', 'load', ['shoulders'], { triceps: .5 }, ['lento avanti con manubri', 'spinte sopra la testa con manubri', 'seated dumbbell shoulder press']),
   stock('lateral-raise', 'Alzate laterali', 'Manubri', 'load', ['shoulders'], {}, ['lateral raise']),
@@ -47,10 +48,10 @@ export const stockExercises = [
   stock('incline-dumbbell-curl', 'Curl con manubri su panca inclinata', 'Manubri e panca inclinabile', 'load', ['biceps'], {}, ['curl panca inclinata', 'incline curl', 'incline dumbbell curl']),
   stock('concentration-curl', 'Curl concentrato', 'Manubrio', 'load', ['biceps'], {}, ['curl di concentrazione', 'concentration curl']),
   stock('hammer-curl', 'Curl a martello', 'Manubri', 'load', ['biceps'], {}, ['hammer curl', 'curl presa neutra']),
-  stock('triceps-pushdown', 'Pushdown per tricipiti', 'Cavi', 'load', ['triceps'], {}, ['triceps pushdown']),
+  stock('triceps-pushdown', 'Pushdown per tricipiti', 'Cavi', 'load', ['triceps'], {}, ['triceps pushdown', 'push down al pulley', 'pushdown al pulley']),
   stock('ez-bar-french-press', 'French press su panca con bilanciere EZ', 'Bilanciere EZ', 'load', ['triceps'], {}, ['french press', 'frech press', 'lying triceps extension', 'estensioni tricipiti da sdraiato', 'skull crusher']),
   stock('dumbbell-french-press', 'French press da seduto con manubrio sopra la testa', 'Manubrio', 'load', ['triceps'], {}, ['french press con manubrio', 'frech press con manubrio', 'frech press con il manubrio', 'french press manubrio', 'french press da seduto', 'estensioni tricipiti sopra la testa con manubrio', 'seated overhead dumbbell triceps extension']),
-  stock('overhead-cable-triceps-extension', 'Estensioni tricipiti sopra la testa ai cavi', 'Cavi', 'load', ['triceps'], {}, ['estensioni tricipiti overhead', 'overhead cable triceps extension']),
+  stock('overhead-cable-triceps-extension', 'Estensioni tricipiti sopra la testa ai cavi', 'Cavi', 'load', ['triceps'], {}, ['estensioni tricipiti overhead', 'overhead cable triceps extension', 'french press al cavo', 'frech press al cavo']),
   stock('back-squat', 'Squat con bilanciere', 'Bilanciere', 'load', ['quads', 'glutes'], { adductors: .5, core: .25 }, ['squat', 'back squat']),
   stock('goblet-squat', 'Goblet squat', 'Manubrio', 'load', ['quads', 'glutes'], { core: .25 }),
   stock('leg-press', 'Leg press', 'Macchina', 'load', ['quads'], { glutes: .5 }, ['pressa']),
@@ -62,6 +63,7 @@ export const stockExercises = [
   stock('hip-thrust', 'Hip thrust', 'Bilanciere', 'load', ['glutes'], { hamstrings: .25 }),
   stock('lunge', 'Affondi con manubri', 'Manubri', 'load', ['quads', 'glutes'], { adductors: .25 }, ['affondi', 'lunges']),
   stock('calf-raise', 'Calf raise in piedi', 'Macchina', 'load', ['calves'], {}, ['polpacci']),
+  stock('seated-calf-raise', 'Calf raise da seduti', 'Macchina', 'load', ['calves'], {}, ['seated calf', 'seated calf raise', 'calf seduto', 'polpacci da seduti']),
   stock('plank', 'Plank', 'Corpo libero', 'time', ['core'], {}),
   stock('side-plank', 'Plank laterale', 'Corpo libero', 'time', ['core'], {}, ['side plank', 'ponte laterale']),
   stock('crunch', 'Crunch', 'Corpo libero', 'reps', ['core'], {})
@@ -199,7 +201,7 @@ export function validateWorkoutDesign(workout, stats, settings) {
 }
 
 export function analyzeWorkoutWeek(slots, routines, catalog, groupExercises, settings) {
-  const muscles = new Map(Object.keys(muscleGroups).map(key => [key, { key, direct: 0, indirect: 0, days: new Map() }]));
+  const muscles = new Map(Object.keys(muscleGroups).map(key => [key, { key, direct: 0, indirect: 0, days: new Map(), sources: new Map() }]));
   const effort = { moderate: 0, demanding: 0, nearLimit: 0, missing: 0 };
   const analyzed = new Map();
   const issues = [];
@@ -207,6 +209,8 @@ export function analyzeWorkoutWeek(slots, routines, catalog, groupExercises, set
   let sessions = 0;
   let unassigned = 0;
   let workSets = 0;
+  let tonnage = 0;
+  let missingLoads = 0;
   for (const slot of slots) {
     const workout = routines.get(slot.routineId);
     if (!workout) {
@@ -230,13 +234,20 @@ export function analyzeWorkoutWeek(slots, routines, catalog, groupExercises, set
     sessions++;
     unassigned += result.stats.unassigned;
     workSets += result.stats.sets;
-    duration.push({ high: result.stats.durationHigh, partial: Boolean(result.stats.missingDuration || result.stats.missingRounds || !result.stats.durationHigh) });
+    tonnage += result.stats.tonnage;
+    missingLoads += result.stats.missingLoads;
+    duration.push({ low: result.stats.durationLow, high: result.stats.durationHigh, partial: Boolean(result.stats.missingDuration || result.stats.missingRounds || !result.stats.durationHigh) });
     for (const band of Object.keys(effort)) effort[band] += result.effort[band];
     issues.push(...result.issues.map(issue => ({ ...issue, workout, weekday: slot.weekday })));
     for (const row of result.stats.muscles) {
       const muscle = muscles.get(row.key);
       muscle.direct += row.direct;
       muscle.indirect += row.indirect;
+      for (const source of row.sources) {
+        const key = JSON.stringify([catalogSearchKey(source.name), source.kind]);
+        const previous = muscle.sources.get(key)?.value ?? 0;
+        muscle.sources.set(key, { ...source, value: previous + source.value });
+      }
       const day = muscle.days.get(slot.weekday) ?? { direct: false, positions: [] };
       if (row.direct > 0) {
         day.direct = true;
@@ -254,11 +265,12 @@ export function analyzeWorkoutWeek(slots, routines, catalog, groupExercises, set
     const limits = settings.muscles[muscle.key];
     const total = muscle.direct + muscle.indirect;
     const outside = limits?.min != null && total < limits.min ? 'below' : limits?.max != null && total > limits.max ? 'above' : '';
-    return { ...muscle, total, gaps, limits, outside, days,
+    return { ...muscle, sources: [...muscle.sources.values()], total, gaps, limits, outside, days,
       directDays: days.filter(day => muscle.days.get(day).direct),
       indirectDays: days.filter(day => !muscle.days.get(day).direct),
       directStimuli: days.flatMap(weekday => muscle.days.get(weekday).positions.map(stimulus => ({ ...stimulus, weekday }))),
       closeGaps: settings.minRecoveryDays === null ? [] : gaps.filter(gap => gap.days < settings.minRecoveryDays) };
   });
-  return { sessions, unassigned, workSets, duration, effort, issues, muscles: rows.filter(row => row.days.length || row.limits) };
+  return { sessions, unassigned, workSets, tonnage, missingLoads, duration, effort, issues,
+    muscles: rows.filter(row => row.days.length || row.limits) };
 }

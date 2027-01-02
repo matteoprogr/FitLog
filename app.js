@@ -915,31 +915,43 @@ function addCatalogExercise(item, profile) {
   view.querySelector(`[data-exercise="${CSS.escape(exercise.id)}"] .exercise-heading`)?.focus();
 }
 
+const designDurationLabel = seconds => `${Math.ceil(seconds / 60)} min`;
+function designDurationRange(low, high) {
+  if (!high) return '—';
+  return Math.ceil(low / 60) === Math.ceil(high / 60) ? designDurationLabel(high) :
+    `${designDurationLabel(low)} – ${designDurationLabel(high)}`;
+}
+
+const designMeasures = measures => `<dl class="session-summary">${measures.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
+
+function muscleVolumeList(rows, detail) {
+  if (!rows.length) return empty('Nessuna serie associata a un profilo muscolare.');
+  const max = Math.max(1, ...rows.map(row => row.direct + row.indirect));
+  return `<ul class="muscle-volume-list${detail ? ' weekly-muscle-list' : ''}">${rows.map(row => `<li>
+    <div><strong>${muscleGroups[row.key]}</strong>${row.limits?.priority ? ' · Priorità' : ''}
+      <small>${fmt.format(row.direct)} dirette · ${fmt.format(row.indirect)} equivalenti indirette</small></div>
+    <div class="muscle-volume-bar" aria-hidden="true"><span style="width:${row.direct / max * 100}%"></span><span style="width:${row.indirect / max * 100}%"></span></div>
+    ${row.sources.length ? `<small>${row.sources.map(source => `${esc(source.name)} · ${fmt.format(source.value)} ${source.kind === 'direct' ? 'dir.' : 'ind.'}`).join(' / ')}</small>` : ''}
+    ${detail ? detail(row) : ''}
+  </li>`).join('')}</ul>`;
+}
+
 function workoutDesignStats(item, catalog) {
   const stats = analyzeWorkoutDesign(item, workoutExerciseGroups(item), catalog);
-  const durationLabel = seconds => `${Math.ceil(seconds / 60)} min`;
-  const low = durationLabel(stats.durationLow);
-  const high = durationLabel(stats.durationHigh);
-  const duration = stats.durationHigh ? low === high ? high : `${low} – ${high}` : '—';
-  const max = Math.max(1, ...stats.muscles.map(row => row.direct + row.indirect));
   const measures = [
     ['Tonnellaggio', `${fmt.format(stats.tonnage)} kg`], ['Serie di lavoro', fmt.format(stats.sets)],
-    ['Durata stimata', duration], ...(stats.bodyReps ? [['Ripetizioni a corpo libero', fmt.format(stats.bodyReps)]] : []),
-    ...(stats.timedSeconds ? [['Tempo degli esercizi', durationLabel(stats.timedSeconds)]] : []),
+    ['Durata stimata', designDurationRange(stats.durationLow, stats.durationHigh)], ...(stats.bodyReps ? [['Ripetizioni a corpo libero', fmt.format(stats.bodyReps)]] : []),
+    ...(stats.timedSeconds ? [['Tempo degli esercizi', designDurationLabel(stats.timedSeconds)]] : []),
     ...(stats.distance ? [['Distanza', `${fmt.format(stats.distance)} km`]] : [])
   ];
-  return `<dl class="session-summary">${measures.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
+  return `${designMeasures(measures)}
     ${stats.missingRounds ? empty('Imposta i giri per calcolare il volume e la durata del circuito.') : ''}
     ${stats.missingLoads ? empty(`${fmt.format(stats.missingLoads)} serie con carico o ripetizioni mancanti, escluse dal tonnellaggio.`) : ''}
     ${stats.missingDuration ? empty(`Stima parziale · ${fmt.format(stats.missingDuration)} serie senza ripetizioni o durata.`) : ''}
     <p class="muted">Stima con 2–4 secondi per ripetizione, durate inserite, recuperi tra serie o coppie in superserie e 30 secondi tra blocchi. Le serie di riscaldamento contano nella durata.</p>
     <h3>Distribuzione muscolare per seduta</h3>
     ${stats.unassigned ? empty(`${fmt.format(stats.unassigned)} serie di lavoro senza profilo muscolare. Collega gli esercizi al catalogo per includerle nella distribuzione.`) : ''}
-    ${stats.muscles.length ? `<ul class="muscle-volume-list">${stats.muscles.map(row => `<li>
-      <div><strong>${muscleGroups[row.key]}</strong><small>${fmt.format(row.direct)} dirette · ${fmt.format(row.indirect)} equivalenti indirette</small></div>
-      <div class="muscle-volume-bar" aria-hidden="true"><span style="width:${row.direct / max * 100}%"></span><span style="width:${row.indirect / max * 100}%"></span></div>
-      <small>${row.sources.map(source => `${esc(source.name)} · ${fmt.format(source.value)} ${source.kind === 'direct' ? 'dir.' : 'ind.'}`).join(' / ')}</small>
-    </li>`).join('')}</ul>` : empty('Nessuna serie associata a un profilo muscolare.')}
+    ${muscleVolumeList(stats.muscles)}
     ${workoutEffortSummary(plannedEffort(item), 'routine-effort')}
     <h3>Validazione scheda</h3>${workoutDesignIssues(validateWorkoutDesign(item, stats, state.designSettings), 'Nessuna segnalazione per questa scheda.')}`;
 }
@@ -1541,34 +1553,40 @@ function weeklyDesignAnalysis() {
   const analysis = analyzeWorkoutWeek(state.workoutProgram, routines, catalog, workoutExerciseGroups, settings);
   const shortDay = day => weekdays[day].slice(0, 3);
   const gapLabel = gap => `${shortDay(gap.from)} → ${shortDay(gap.to)} · ${gap.days} ${gap.days === 1 ? 'giorno' : 'giorni'}`;
-  const muscleRows = analysis.muscles.map(row => {
+  const muscleDetails = row => {
     const min = row.limits?.min;
     const max = row.limits?.max;
     const threshold = min != null || max != null ? ` · Soglia ${min == null ? '' : `min ${fmt.format(min)}`}${min != null && max != null ? ' / ' : ''}${max == null ? '' : `max ${fmt.format(max)}`}` : '';
     const status = analysis.unassigned ? ' (sulle serie con profilo)' : '';
-    return `<li><strong>${muscleGroups[row.key]}</strong>${row.limits?.priority ? ' · Priorità' : ''}
-      <small>${fmt.format(row.direct)} dirette · ${fmt.format(row.indirect)} equivalenti indirette · ${fmt.format(row.total)} totali${threshold}</small>
+    return `<small>${fmt.format(row.total)} serie equivalenti totali${threshold}</small>
       ${row.outside ? `<small class="design-warning">${row.outside === 'below' ? 'Sotto il minimo' : 'Sopra il massimo'}${status}</small>` : ''}
       <small>Lavoro diretto · ${row.directDays.length ? `${row.directDays.length} gg · ${row.directDays.map(shortDay).join(', ')}` : '0 gg'}</small>
       <small>Solo indiretto · ${row.indirectDays.length ? `${row.indirectDays.length} gg · ${row.indirectDays.map(shortDay).join(', ')}` : '0 gg'}</small>
-      ${row.gaps.length ? `<small>Intervalli · ${row.gaps.map(gapLabel).join(' / ')}</small>` : ''}
+      <small>Intervalli · ${row.gaps.length ? row.gaps.map(gapLabel).join(' / ') : '—'}</small>
       ${row.closeGaps.length ? `<small class="design-warning">Intervallo sotto il minimo · ${row.closeGaps.map(gapLabel).join(' / ')}</small>` : ''}
       ${row.limits?.priority ? row.directStimuli.length ?
         `<small>Primo esercizio diretto per seduta · ${row.directStimuli.map(({ weekday, workout, position }) =>
           `${shortDay(weekday)} ${esc(workout)} (#${position})`).join(' / ')}</small>` :
-        '<small class="design-warning">Priorità senza lavoro diretto nel programma.</small>' : ''}
-    </li>`;
-  }).join('');
+        '<small class="design-warning">Priorità senza lavoro diretto nel programma.</small>' : ''}`;
+  };
+  const duration = designDurationRange(analysis.duration.reduce((sum, session) => sum + session.low, 0),
+    analysis.duration.reduce((sum, session) => sum + session.high, 0));
+  const partialDuration = analysis.duration.filter(session => session.partial).length;
   return `<details class="weekly-design-section" id="weekly-design-analysis" ${$('#weekly-design-analysis')?.open ? 'open' : ''}>
     <summary>Analisi del programma settimanale</summary>
     <p class="muted">Analisi delle schede assegnate da lunedì a domenica. Gli intervalli considerano il calendario, compreso il passaggio alla settimana successiva.</p>
     ${weeklyDesignSettings(settings)}
-    ${analysis.sessions ? `<p><strong>${analysis.sessions} sedute pianificate</strong></p>` : empty('Assegna almeno una scheda per analizzare la settimana.')}
-    ${analysis.unassigned ? empty(`${fmt.format(analysis.unassigned)} serie senza profilo muscolare. Frequenza e volume sono parziali.`) : ''}
-    ${muscleRows ? `<details class="weekly-design-section" id="weekly-design-muscles" ${$('#weekly-design-muscles')?.open ? 'open' : ''}>
-      <summary>Muscoli, frequenza e recupero</summary>
-      <ul class="muscle-volume-list weekly-muscle-list">${muscleRows}</ul>
-    </details>` : ''}
+    <details class="weekly-design-section" id="weekly-design-muscles" ${$('#weekly-design-muscles')?.open ? 'open' : ''}>
+      <summary>Valutazione del programma settimanale</summary>
+      ${analysis.sessions ? designMeasures([
+        ['Sedute pianificate', fmt.format(analysis.sessions)], ['Tonnellaggio', `${fmt.format(analysis.tonnage)} kg`],
+        ['Serie di lavoro', fmt.format(analysis.workSets)], ['Durata totale stimata', duration]
+      ]) : empty('Assegna almeno una scheda per analizzare la settimana.')}
+      ${analysis.missingLoads ? empty(`${fmt.format(analysis.missingLoads)} serie con carico o ripetizioni mancanti, escluse dal tonnellaggio.`) : ''}
+      ${partialDuration ? empty(`Durata parziale · dati insufficienti in ${fmt.format(partialDuration)} su ${fmt.format(analysis.sessions)} sedute.`) : ''}
+      ${analysis.unassigned ? empty(`${fmt.format(analysis.unassigned)} serie senza profilo muscolare. Frequenza e distribuzione muscolare sono parziali.`) : ''}
+      ${analysis.muscles.length ? `<h3>Distribuzione muscolare settimanale</h3>${muscleVolumeList(analysis.muscles, muscleDetails)}` : ''}
+    </details>
     ${workoutEffortSummary(analysis.effort, 'weekly-effort')}
     <h3>Validazione del programma</h3>${workoutDesignIssues(analysis.issues, analysis.sessions ? 'Nessuna segnalazione per le schede assegnate.' : 'Nessuna scheda da validare.')}
     ${workoutWeekScore(analysis, settings)}
@@ -2408,7 +2426,7 @@ const infoSections = [
     ['Schede e programma', 'Nel menu ⋯ della card Schede trovi Progettazione schede e Importa scheda o programma. Dal menu ⋯ di una singola scheda, Dettagli apre la sua anteprima. Da lì puoi scegliere Inizia allenamento per usarla oppure Modifica nel menu ⋯ per aggiornare la scheda salvata.', 'Nel Programma settimanale seleziona il giorno e apri Assegna una scheda con la freccia. Puoi assegnare più schede allo stesso giorno e copiarle in più destinazioni. Le schede importate con un giorno vengono assegnate automaticamente. Le sessioni sono legate alla data scelta.'],
     ['Progettazione schede', 'Da Allenamenti, apri il menu ⋯ di Schede e scegli Progettazione schede. Cerca per nome, attrezzatura o muscolo nel Catalogo esercizi, oppure crea un esercizio personalizzato. Se hai già una scheda, apri Dettagli e scegli Modifica dal menu ⋯. Nell’editor apri Collega esercizi al catalogo e scegli la voce corrispondente per ciascun esercizio. FitLog suggerisce ogni voce che condivide almeno una parola di tre o più caratteri con il nome dell’esercizio, anche nei sinonimi. Le corrispondenze esatte compaiono per prime. Puoi usare anche il campo Profilo muscolare nella singola card. Salva la scheda per conservare i collegamenti. Su desktop trovi l’editor a sinistra e catalogo e analisi a destra.', 'Analisi della seduta mostra il tonnellaggio delle serie di lavoro, il numero di serie, la durata stimata e il volume per muscolo. Le serie dirette valgono una serie per muscolo primario. Per i secondari il calcolo applica le frazioni del profilo. Le serie di riscaldamento contano nella durata. Il backup include gli esercizi personalizzati e i collegamenti al catalogo.'],
     ['Trasferire una scheda su un altro dispositivo', 'Premi Esporta scheda JSON dall’editor o dal menu ⋯ di una scheda salvata. Copia il file sullo smartphone e, in Allenamenti → Schede → ⋯, scegli Importa scheda o programma. Dopo l’anteprima, conferma l’importazione. Il file conserva esercizi, serie, recuperi, superserie, sforzo e profili muscolari. Si importa come singola scheda, pronta da assegnare al giorno che preferisci.'],
-    ['Analisi del programma settimanale', 'Apri la voce sotto Assegna una scheda in Allenamenti. Per ogni muscolo vedi le serie dirette ed equivalenti indirette, i giorni con lavoro diretto o solo indiretto e gli intervalli tra gli stimoli, incluso il passaggio da domenica a lunedì. L’analisi usa le schede pianificate.', 'In Criteri personali puoi impostare l’intervallo minimo in giorni, il tempo disponibile per seduta, le soglie settimanali e le priorità muscolari. Per i muscoli prioritari vedi dove compare il primo esercizio diretto in ogni seduta. L’intervallo minimo è il numero di giorni che vuoi lasciare tra due allenamenti programmati che coinvolgono lo stesso muscolo, anche indirettamente. Se imposti 2 giorni e alleni i pettorali lunedì e martedì, FitLog segnala che l’intervallo è di 1 giorno. Da lunedì a mercoledì passano 2 giorni e il criterio è rispettato. Il controllo vale anche tra domenica e lunedì. Lascia vuoto il campo per disattivarlo.', 'Dal menu ⋯ di un esercizio scegli Mostra RIR / RPE e inserisci una sola misura per serie. La distribuzione dello sforzo include una voce per le serie senza valore. Validazione indica i dati mancanti e i possibili problemi di pianificazione.'],
+    ['Analisi del programma settimanale', 'Apri la voce sotto Assegna una scheda in Allenamenti. Apri Valutazione del programma settimanale per vedere sedute, tonnellaggio, serie di lavoro e durata totale stimata. Le barre mostrano le serie dirette ed equivalenti indirette per muscolo, con gli esercizi che contribuiscono. Sotto ogni barra trovi Lavoro diretto, Solo indiretto e Intervalli, incluso il passaggio da domenica a lunedì. L’analisi usa le schede pianificate.', 'In Criteri personali puoi impostare l’intervallo minimo in giorni, il tempo disponibile per seduta, le soglie settimanali e le priorità muscolari. Per i muscoli prioritari vedi dove compare il primo esercizio diretto in ogni seduta. L’intervallo minimo è il numero di giorni che vuoi lasciare tra due allenamenti programmati che coinvolgono lo stesso muscolo, anche indirettamente. Se imposti 2 giorni e alleni i pettorali lunedì e martedì, FitLog segnala che l’intervallo è di 1 giorno. Da lunedì a mercoledì passano 2 giorni e il criterio è rispettato. Il controllo vale anche tra domenica e lunedì. Lascia vuoto il campo per disattivarlo.', 'Dal menu ⋯ di un esercizio scegli Mostra RIR / RPE e inserisci una sola misura per serie. La distribuzione dello sforzo include una voce per le serie senza valore. Validazione indica i dati mancanti e i possibili problemi di pianificazione.'],
     ['Pianificazione e confronto', 'In Allenamenti apri Pianificazione e confronto. In Progressione imposta per ogni esercizio a carico un intervallo di ripetizioni, un incremento e, se vuoi, il RIR minimo. FitLog consulta lo storico e propone un aumento quando tutte le serie raggiungono il limite alto con il carico della scheda. Applica la proposta solo se vuoi aggiornare la scheda attuale.', 'In Dettagli di una scheda, scegli Salva versione dal menu ⋯ per salvare una copia della scheda con i profili usati. In Confronta schede e versioni scegli due elementi per leggere le differenze. Nell’Analisi del programma settimanale, Punteggio del programma riassume i criteri che hai impostato. Il peso zero esclude un criterio e la dicitura Parziale indica dati insufficienti.'],
     ['Esercizi e serie', 'Tocca il nome dell’esercizio o la freccia per aprire o chiudere la card. Aggiungi esercizio in fondo alla pagina apre il nuovo esercizio pronto per la compilazione.', 'Scegli la misura adatta. Per i pesi inserisci kg e ripetizioni, per il corpo libero le ripetizioni, per gli esercizi a tempo la durata in secondi, per la distanza i km e, se presente, il tempo. Dal menu ⋯ puoi mostrare o nascondere RIR / RPE. I valori già inseriti si conservano.', 'Nel menu ⋯ scegli Imposta superserie, seleziona un altro esercizio della scheda e premi Collega esercizi. Puoi cambiare o rimuovere il collegamento da entrambi gli esercizi.', 'Le serie con dati vengono conteggiate automaticamente al salvataggio. Per i circuiti indica i giri e scegli se hai registrato tutto il circuito o un solo giro da ripetere.'],
     ['Recuperi e timer', 'Imposta i secondi di recupero nell’esercizio e usa l’icona del cronometro per avviarli. Il Timer in alto offre cronometro, conto alla rovescia e intervalli lavoro/pausa, con avvio, pausa e azzeramento. Gli avvisi a schermo bloccato dipendono dal browser e dal dispositivo.'],

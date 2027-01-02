@@ -87,6 +87,8 @@ const designSettings = value => object(value) &&
     (criteria.min === null || criteria.max === null || criteria.max >= criteria.min));
 const exercise = value => entry(value, item =>
   string(item.name) && string(item.group) && ['load', 'reps', 'time', 'distance'].includes(item.metric) &&
+  (item.maxLoad === undefined || (number(item.maxLoad) && item.maxLoad > 0)) &&
+  (item.maxReps === undefined || (Number.isSafeInteger(item.maxReps) && item.maxReps > 0)) &&
   (item.catalogId === undefined || (string(item.catalogId) && Boolean(item.catalogId))) &&
   (item.supersetPartner === undefined || optional(item.supersetPartner, string)) &&
   (item.skipped === undefined || typeof item.skipped === 'boolean') &&

@@ -153,6 +153,9 @@ textarea { resize: vertical; }
 .meal-status.pending { background: var(--yellow); color: var(--ink); }
 .meal-status.skipped { background: #eeeae2; color: var(--muted); }
 .exercise-content > * + * { margin-top: .75rem; }
+.exercise-recovery-reference { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: .3rem .65rem; }
+.exercise-recovery-reference small { grid-column: 1 / -1; }
+.exercise-recovery-reference input[name^="max-"]::placeholder { color: var(--muted); opacity: 1; }
 .exercise-heading { width: 100%; justify-content: flex-start; }
 .exercise-heading small { font-weight: normal; }
 .circuit-fields { display: grid; gap: .55rem; max-width: 22rem; margin-block: .6rem; }

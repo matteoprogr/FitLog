@@ -215,7 +215,7 @@ function readRoutine(document, path) {
     fail(`${path} → Circuito`, 'usa null per rounds e circuitEntry quando il tipo di allenamento non è Circuito');
   }
   const exercises = list(document.exercises, `${path} → Esercizi`, (value, path) => {
-    const exercise = object(value, path, ['name', 'metric', 'restSeconds', 'superset', 'sets', 'profile']);
+    const exercise = object(value, path, ['name', 'metric', 'restSeconds', 'superset', 'sets', 'profile', 'maxLoadKg', 'maxReps']);
     const name = text(exercise.name, `${path} → name`, true);
     const label = `${path} (${name})`;
     const metric = choose(exercise.metric, `${label} → metric`, MEASURES);
@@ -233,7 +233,10 @@ function readRoutine(document, path) {
       return { ...measures, kind: choose(set.kind ?? 'Normale', `${field} → kind`, SET_KINDS), rir, rpe };
     });
     if (exercise.profile !== undefined && !isCatalogProfile(exercise.profile)) fail(label, 'profilo muscolare non valido');
+    const maxLoadKg = number(exercise.maxLoadKg, `${label} → maxLoadKg`, { min: .01 });
+    const maxReps = number(exercise.maxReps, `${label} → maxReps`, { integer: true, min: 1 });
     return { name, metric, sets, ...(exercise.profile ? { profile: exercise.profile } : {}),
+      ...(maxLoadKg !== null ? { maxLoadKg } : {}), ...(maxReps !== null ? { maxReps } : {}),
       restSeconds: number(exercise.restSeconds, `${label} → restSeconds`, { integer: true, max: 86400 }),
       superset: text(exercise.superset, `${label} → superset`) };
   }, true);
@@ -265,6 +268,8 @@ export function makeRoutineExport(workout, catalog) {
         name: exercise.name.trim(), metric: exercise.metric, restSeconds: value(exercise.rest),
         superset: grouped.get(exercise.id) ?? exercise.group?.trim() ?? '',
         ...(profile ? { profile } : {}),
+        ...(exercise.metric === 'load' && exercise.maxLoad !== undefined ? { maxLoadKg: exercise.maxLoad } : {}),
+        ...(exercise.metric === 'reps' && exercise.maxReps !== undefined ? { maxReps: exercise.maxReps } : {}),
         sets: exercise.sets.map(set => ({
           loadKg: fields.includes('loadKg') ? value(set.load) : null,
           reps: fields.includes('reps') ? value(set.reps) : null,

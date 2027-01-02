@@ -88,42 +88,99 @@ export function suggestedCatalogProfiles(exerciseName, profiles) {
 export const defaultDesignSettings = () => ({ minRecoveryDays: null, maxSessionMinutes: null, muscles: {} });
 
 const available = value => Number.isFinite(value) && value >= 0;
+const positive = value => Number.isFinite(value) && value > 0;
+const effortRir = set => available(set.rir) && set.rir <= 10 ? set.rir :
+  available(set.rpe) && set.rpe <= 10 ? 10 - set.rpe : null;
+const effortBand = rir => rir === null ? 'missing' : rir <= 1 ? 'nearLimit' : rir <= 3 ? 'demanding' : 'moderate';
+const effortTotals = () => ({ moderate: 0, demanding: 0, nearLimit: 0, missing: 0 });
+const intensityTotals = () => ({ loadSum: 0, loadKnown: 0, loadTotal: 0, repsSum: 0, repsKnown: 0, repsTotal: 0 });
 const plannedWeight = workout => workout.type === 'Circuito' && workout.circuitEntry === 'per-round' ? Math.max(0, workout.rounds) : 1;
 
+export function exerciseReference(exercise, history, excludeId) {
+  const load = exercise.metric === 'load';
+  if (!load && exercise.metric !== 'reps') return null;
+  const manual = load ? exercise.maxLoad : exercise.maxReps;
+  if (positive(manual)) return { value: manual, source: 'manual' };
+  const name = catalogSearchKey(exercise.name);
+  if (!name) return null;
+  let best = null;
+  const consider = (sets, source, date) => {
+    for (const set of sets) {
+      if (set.kind === 'Riscaldamento' || set.done === false || !positive(set.reps) || (load && !positive(set.load))) continue;
+      const rir = set.kind === 'Cedimento' ? effortRir(set) ?? 0 : effortRir(set);
+      if (!load && source === 'plan' && rir === null) continue;
+      const reps = set.reps + (rir ?? 0);
+      const value = load ? reps === 1 ? set.load : set.load * (1 + reps / 30) : reps;
+      const rated = rir !== null;
+      const bestRated = best?.rir != null;
+      if (!best || (load && rated !== bestRated ? rated : value > best.value || (value === best.value && rated && !bestRated))) {
+        best = { value, source, date, reps: set.reps, load: set.load, rir, lowPrecision: load && reps > 10 };
+      }
+    }
+  };
+  for (const workout of history) {
+    if (workout.id === excludeId) continue;
+    for (const row of workout.exercises) {
+      if (row.metric !== exercise.metric) continue;
+      const matches = exercise.catalogId && row.catalogId ? exercise.catalogId === row.catalogId : catalogSearchKey(row.name) === name;
+      if (matches) consider(row.sets, 'history', workout.date);
+    }
+  }
+  if (!best || (load && best.rir === null)) consider(exercise.sets, 'plan');
+  return best;
+}
+
 export function plannedEffort(workout) {
-  const effort = { moderate: 0, demanding: 0, nearLimit: 0, missing: 0 };
+  const effort = effortTotals();
   const weight = plannedWeight(workout);
   for (const exercise of workout.exercises) {
     if (!exercise.name.trim()) continue;
     for (const set of exercise.sets) {
       if (set.kind === 'Riscaldamento') continue;
-      const rir = available(set.rir) && set.rir <= 10 ? set.rir :
-        available(set.rpe) && set.rpe <= 10 ? 10 - set.rpe : null;
-      const band = rir === null ? 'missing' : rir <= 1 ? 'nearLimit' : rir <= 3 ? 'demanding' : 'moderate';
-      effort[band] += weight;
+      effort[effortBand(effortRir(set))] += weight;
     }
   }
   return effort;
 }
 
-export function analyzeWorkoutDesign(workout, groups, catalog) {
-  const muscles = new Map(Object.keys(muscleGroups).map(key => [key, { key, direct: 0, indirect: 0, sources: [] }]));
+export function analyzeWorkoutDesign(workout, groups, catalog, history = []) {
+  const muscles = new Map(Object.keys(muscleGroups).map(key => [key, { key, direct: 0, indirect: 0, sources: [], intensity: intensityTotals() }]));
   const multiplier = plannedWeight(workout);
   const figures = { tonnage: 0, sets: 0, bodyReps: 0, timedSeconds: 0, distance: 0, unassigned: 0,
     missingLoads: 0, missingDuration: 0, durationLow: 0, durationHigh: 0, muscles: [], missingRounds: multiplier === 0 };
   for (const exercise of workout.exercises) {
     if (!exercise.name.trim()) continue;
     const profile = catalog.get(exercise.catalogId);
-    const sets = exercise.sets.filter(set => set.kind !== 'Riscaldamento').length * multiplier;
+    const workSets = exercise.sets.filter(set => set.kind !== 'Riscaldamento');
+    const sets = workSets.length * multiplier;
     figures.sets += sets;
     if (!profile) figures.unassigned += sets;
     if (profile && sets) {
+      const reference = exerciseReference(exercise, history, workout.id);
       for (const [key, factor] of Object.entries({ ...profile.secondary, ...Object.fromEntries(profile.primary.map(key => [key, 1])) })) {
         const muscle = muscles.get(key);
         const kind = profile.primary.includes(key) ? 'direct' : 'indirect';
         const value = sets * factor;
         muscle[kind] += value;
         muscle.sources.push({ name: exercise.name, kind, value });
+        const weight = factor * multiplier;
+        const effort = muscle.intensity;
+        for (const set of workSets) {
+          if (exercise.metric === 'load' && set.load !== 0) {
+            effort.loadTotal += weight;
+            if (reference && positive(set.load)) {
+              effort.loadKnown += weight;
+              effort.loadSum += weight * set.load / reference.value;
+            }
+          }
+          if (exercise.metric === 'reps') {
+            effort.repsTotal += weight;
+            if (reference && positive(set.reps)) {
+              effort.repsKnown += weight;
+              effort.repsSum += weight * set.reps / reference.value;
+            }
+          }
+        }
       }
     }
     for (const set of exercise.sets) {
@@ -200,8 +257,8 @@ export function validateWorkoutDesign(workout, stats, settings) {
   return issues;
 }
 
-export function analyzeWorkoutWeek(slots, routines, catalog, groupExercises, settings) {
-  const muscles = new Map(Object.keys(muscleGroups).map(key => [key, { key, direct: 0, indirect: 0, days: new Map(), sources: new Map() }]));
+export function analyzeWorkoutWeek(slots, routines, catalog, groupExercises, settings, history = []) {
+  const muscles = new Map(Object.keys(muscleGroups).map(key => [key, { key, direct: 0, indirect: 0, days: new Map(), sources: new Map(), intensity: intensityTotals() }]));
   const effort = { moderate: 0, demanding: 0, nearLimit: 0, missing: 0 };
   const analyzed = new Map();
   const issues = [];
@@ -219,7 +276,7 @@ export function analyzeWorkoutWeek(slots, routines, catalog, groupExercises, set
     }
     if (!analyzed.has(workout.id)) {
       const groups = groupExercises(workout);
-      const stats = analyzeWorkoutDesign(workout, groups, catalog);
+      const stats = analyzeWorkoutDesign(workout, groups, catalog, history);
       const positions = new Map();
       groups.flat().forEach((exercise, index) => {
         const profile = catalog.get(exercise.catalogId);
@@ -243,6 +300,7 @@ export function analyzeWorkoutWeek(slots, routines, catalog, groupExercises, set
       const muscle = muscles.get(row.key);
       muscle.direct += row.direct;
       muscle.indirect += row.indirect;
+      for (const key of Object.keys(row.intensity)) muscle.intensity[key] += row.intensity[key];
       for (const source of row.sources) {
         const key = JSON.stringify([catalogSearchKey(source.name), source.kind]);
         const previous = muscle.sources.get(key)?.value ?? 0;

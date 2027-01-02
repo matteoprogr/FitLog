@@ -1,5 +1,5 @@
 import { PORTION_UNITS } from './shopping-list.js';
-import { defaultDesignSettings, isCatalogProfile, muscleGroups } from './workout-design.js';
+import { cardioMuscleProfiles, defaultDesignSettings, isCatalogProfile, muscleGroups } from './workout-design.js';
 import { defaultWorkoutPlanning, scoreCriteria } from './workout-planning.js';
 
 export const navigationSections = { oggi: 'Oggi', allenamenti: 'Allenamenti', peso: 'Peso', alimentazione: 'Alimentazione', progressi: 'Progressi', agenda: 'Agenda', dati: 'Dati', info: 'Info' };
@@ -186,7 +186,8 @@ export function validateBackup(value) {
       (value.mealDayTypes !== undefined && !list(value.mealDayTypes, item => entry(item, row => string(row.name) && Boolean(row.name.trim())))) ||
       (value.mealDayAssignments !== undefined && !list(value.mealDayAssignments, item => entry(item, row => date(row.id) && string(row.dayType)))) ||
       (value.cardioCategories !== undefined && !list(value.cardioCategories, item => entry(item, row =>
-        string(row.name) && Boolean(row.name.trim()) && ['pace', 'speed'].includes(row.measure) && typeof row.archived === 'boolean'))) ||
+        string(row.name) && Boolean(row.name.trim()) && ['pace', 'speed'].includes(row.measure) && typeof row.archived === 'boolean' &&
+        (row.muscleProfile === undefined || row.muscleProfile === '' || Object.hasOwn(cardioMuscleProfiles, row.muscleProfile))))) ||
       (value.appointments !== undefined && !list(value.appointments, item => entry(item, row =>
         string(row.title) && Boolean(row.title.trim()) && date(row.date) && string(row.time) && /^([01]\d|2[0-3]):[0-5]\d$/.test(row.time) &&
         string(row.place) && string(row.note) &&

@@ -5,6 +5,14 @@ export const muscleGroups = {
   adductors: 'Adduttori'
 };
 
+export const cardioMuscleProfiles = {
+  walk: { name: 'Camminata', primary: ['calves', 'quads', 'glutes'], support: ['hamstrings'] },
+  run: { name: 'Corsa', primary: ['calves', 'quads', 'glutes'], support: ['hamstrings', 'core'] },
+  bike: { name: 'Bicicletta / cyclette', primary: ['quads', 'glutes'], support: ['hamstrings', 'calves'] }
+};
+
+const isCardioWorkout = workout => workout.type === 'Cardio' || Boolean(workout.gps);
+
 export function isCatalogProfile(profile) {
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const string = value => typeof value === 'string';
@@ -132,6 +140,7 @@ export function exerciseReference(exercise, history, excludeId) {
 
 export function performedMuscles(workout, catalog, completedSets) {
   const muscles = new Map();
+  if (isCardioWorkout(workout)) return { muscles, unassigned: 0 };
   const multiplier = plannedWeight(workout);
   let unassigned = 0;
   for (const exercise of workout.exercises) {
@@ -169,6 +178,7 @@ export function performedMuscles(workout, catalog, completedSets) {
 
 export function plannedEffort(workout) {
   const effort = effortTotals();
+  if (isCardioWorkout(workout)) return effort;
   const weight = plannedWeight(workout);
   for (const exercise of workout.exercises) {
     if (!exercise.name.trim()) continue;
@@ -189,6 +199,13 @@ export function analyzeWorkoutDesign(workout, groups, catalog, history = []) {
     if (!exercise.name.trim()) continue;
     const profile = catalog.get(exercise.catalogId);
     const workSets = exercise.sets.filter(set => set.kind !== 'Riscaldamento');
+    if (isCardioWorkout(workout)) {
+      for (const set of workSets) {
+        figures.timedSeconds += (Number(set.seconds) || 0) * multiplier;
+        if (exercise.metric === 'distance') figures.distance += (Number(set.distance) || 0) * multiplier;
+      }
+      continue;
+    }
     const sets = workSets.length * multiplier;
     figures.sets += sets;
     if (!profile) figures.unassigned += sets;
@@ -311,6 +328,7 @@ export function analyzeWorkoutWeek(slots, routines, catalog, groupExercises, set
       issues.push({ level: 'error', message: 'La scheda assegnata non è disponibile.', weekday: slot.weekday });
       continue;
     }
+    if (isCardioWorkout(workout)) continue;
     if (!analyzed.has(workout.id)) {
       const groups = groupExercises(workout);
       const stats = analyzeWorkoutDesign(workout, groups, catalog, history);

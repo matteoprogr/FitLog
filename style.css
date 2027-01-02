@@ -167,6 +167,7 @@ textarea { resize: vertical; }
 .cardio-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin-block: .7rem; }
 .cardio-stats > div { background: #e8f3ed; border-radius: .65rem; padding: .65rem; min-width: 0; }
 .cardio-stats strong { display: block; color: #183c36; overflow-wrap: anywhere; }
+.cardio-stats dd { margin: 0; font-weight: 650; }
 .cardio-elevation-value { display: inline-block; white-space: nowrap; overflow-wrap: normal; }
 .elevation-profile { margin-block: .65rem; }
 .exercise-catalog > label, .custom-catalog-exercise { margin-block-start: .75rem; }

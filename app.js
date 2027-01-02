@@ -4,7 +4,7 @@ import { clearMealPlanFrom, mealPlanMode, mealsForDate, plannedVersion, removeDa
 import { DAYS, SET_KINDS, WORKOUT_TYPES, customMealPlanExample, importFormats, makeRoutineExport, parseImport, workoutProgramExample } from './imports.js';
 import { PORTION_UNITS, editableFoodPortion, manualItemsForWeek, shoppingResolutionsForWeek, shoppingRows } from './shopping-list.js';
 import { shoppingCategories, shoppingCategory } from './shopping-categories.js';
-import { analyzeWorkoutDesign, analyzeWorkoutWeek, catalogSearchKey, exerciseReference, muscleGroups, performedMuscles, plannedEffort, stockExercises, suggestedCatalogProfiles, validateWorkoutDesign } from './workout-design.js';
+import { analyzeWorkoutDesign, analyzeWorkoutWeek, cardioMuscleProfiles, catalogSearchKey, exerciseReference, muscleGroups, performedMuscles, plannedEffort, stockExercises, suggestedCatalogProfiles, validateWorkoutDesign } from './workout-design.js';
 import { compareWorkoutExercises, progressionReview, scoreCriteria, scoreWorkoutWeek } from './workout-planning.js';
 
 const $ = selector => document.querySelector(selector);
@@ -231,16 +231,31 @@ const cardioCategoryOptions = (current = '', includeArchived = false) => Object.
   .map(row => [row.id, row.name + (row.archived ? ' (archiviata)' : '')]));
 const cardioMeasures = { pace: 'Passo (min/km)', speed: 'Velocità (km/h)' };
 const cardioRecordChoices = { include: 'Includi nei record', exclude: 'Escludi dai record' };
+const cardioMuscleProfile = category => category && (Object.hasOwn(cardioMuscleProfiles, category.id) ?
+  cardioMuscleProfiles[category.id] : cardioMuscleProfiles[category.muscleProfile]);
+
+function cardioMuscleDetails(gps, name) {
+  const profile = cardioMuscleProfile(cardioCategoryFor(gps, name));
+  if (!profile) return '';
+  return `<h3>Muscoli coinvolti</h3><dl class="cardio-stats">
+    <div><dt>Principali</dt><dd>${profile.primary.map(key => muscleGroups[key]).join(', ')}</dd></div>
+    <div><dt>Di supporto</dt><dd>${profile.support.map(key => muscleGroups[key]).join(', ')}</dd></div>
+  </dl><small>Profilo orientativo dell’attività cardio.</small>`;
+}
 
 function cardioCategoriesCard() {
   const edited = state.cardioCategories.find(row => row.id === cardioCategoryEdit);
   return `<section class="card" id="cardio-categories"><div class="row"><h2>Categorie cardio</h2>${button('Chiudi', 'close-cardio-categories')}</div>
-    ${state.cardioCategories.map(row => `<div class="entry card-menu-heading"><span><strong>${esc(row.name)}</strong> · ${cardioMeasures[row.measure]}${row.archived ? ' · Archiviata' : ''}</span>
+    ${state.cardioCategories.map(row => `<div class="entry card-menu-heading"><span><strong>${esc(row.name)}</strong> · ${cardioMeasures[row.measure]}${row.archived ? ' · Archiviata' : ''}
+      ${cardioMuscleProfile(row) ? `<br><small>Profilo muscolare · ${cardioMuscleProfile(row).name}</small>` : ''}</span>
       ${actionMenu(row.name, button('Modifica', 'edit-cardio-category', row.id),
         button(row.archived ? 'Riattiva' : 'Archivia', 'toggle-cardio-category', row.id))}</div>`).join('')}
     <form class="stack" id="cardio-category-form"><h3>${edited ? 'Modifica categoria' : 'Nuova categoria cardio'}</h3>
       ${required(field('Nome', 'name', edited?.name ?? '', 'maxlength="50"'))}
       <label>Misura preferita <select name="measure">${options(cardioMeasures, edited?.measure ?? 'pace')}</select></label>
+      ${edited && Object.hasOwn(cardioMuscleProfiles, edited.id) ? '' :
+        `<label>Profilo muscolare <select name="muscleProfile">${options({ '': 'Nessun profilo',
+          ...Object.fromEntries(Object.entries(cardioMuscleProfiles).map(([key, profile]) => [key, profile.name])) }, edited?.muscleProfile ?? '')}</select></label>`}
       <div class="actions"><button type="submit">Salva categoria</button>${edited ? button('Annulla', 'edit-cardio-category') : ''}</div>
     </form></section>`;
 }
@@ -791,7 +806,7 @@ function workoutOverview(item, kind) {
           ${field('Nome della versione', 'name', '', 'maxlength="100" placeholder="Es. Prima settimana" autofocus')}
           <div class="actions">${button('Annulla', 'close-workout-version')}<button type="submit">Salva versione</button></div>
         </form></dialog>` : ''}
-    ${item.gps ? `<section class="card"><h2>Dettagli GPS</h2>${cardioStats(item.gps)}${elevationProfile(item.gps)}${cardioSplits(item.gps, item.name)}
+    ${item.gps ? `<section class="card"><h2>Dettagli GPS</h2>${cardioStats(item.gps)}${cardioMuscleDetails(item.gps, item.name)}${elevationProfile(item.gps)}${cardioSplits(item.gps, item.name)}
       <details id="gps-settings"><summary>Categoria e record GPS</summary>
       ${item.gps.partial ? `<p>Record personali · ${cardioRecordChoices[item.gps.recordPolicy] ?? 'Da valutare'}</p>` : ''}
       <form class="fields" id="gps-settings-form"><label>Categoria <select name="category">${options(
@@ -2128,6 +2143,10 @@ const muscleProgressMeasures = {
   indirect: ['Serie indirette equivalenti', 'serie eq.'], frequency: ['Frequenza', 'giorni'],
   load: ['Intensità del carico', '%'], reps: ['Ripetizioni rispetto al riferimento', '%']
 };
+const cardioMuscleProgressMeasures = {
+  total: ['Serie cardio', 'serie cardio'], direct: ['Coinvolgimento principale', 'serie cardio'],
+  indirect: ['Coinvolgimento di supporto', 'serie cardio'], frequency: ['Frequenza', 'giorni']
+};
 const muscleColors = ['#245c4e', '#90509a', '#a34a24', '#2563a6', '#925566', '#597a19', '#b7313e',
   '#6c4a24', '#18777c', '#5747ad', '#ad6117', '#405a68', '#9d3175'];
 const hiddenProgressMuscles = new Set();
@@ -2141,15 +2160,43 @@ function addMuscleProgress(target, key, muscle, date) {
   }
 }
 
+function performedCardioMuscles(workout) {
+  const muscles = new Map();
+  let unassigned = 0;
+  const categoryNamed = name => state.cardioCategories.find(row => normalizeName(row.name) === normalizeName(name));
+  const sessionCategory = workout.gps ? cardioCategoryFor(workout.gps, workout.name) : categoryNamed(workout.name);
+  for (const exercise of workout.exercises) {
+    const count = completed(exercise).filter(set => set.kind !== 'Riscaldamento' &&
+      (!exercise.skipped || set.done === true)).length;
+    if (!count) continue;
+    const category = workout.gps ? sessionCategory : categoryNamed(exercise.name) ?? sessionCategory;
+    const profile = cardioMuscleProfile(category);
+    if (!profile) {
+      unassigned += count;
+      continue;
+    }
+    for (const [groups, field] of [[profile.primary, 'direct'], [profile.support, 'indirect']]) {
+      for (const key of groups) {
+        const row = muscles.get(key) ?? { direct: 0, indirect: 0 };
+        row[field] += count;
+        muscles.set(key, row);
+      }
+    }
+  }
+  return { muscles, unassigned };
+}
+
 function muscleProgressCard(rows, range) {
   const catalog = new Map(workoutCatalog().map(entry => [entry.id, entry]));
   const groups = new Map();
   const totals = new Map();
   const bySession = progress.period === 'session';
+  const cardio = progress.muscleType === 'Cardio';
   let unassigned = 0;
   for (const workout of rows) {
-    if (!inRange(workout.date, range) || (progress.muscleType && workout.type !== progress.muscleType)) continue;
-    const result = performedMuscles(workout, catalog, completed);
+    const type = workout.gps ? 'Cardio' : workout.type;
+    if (!inRange(workout.date, range) || (progress.muscleType && type !== progress.muscleType)) continue;
+    const result = cardio ? performedCardioMuscles(workout) : performedMuscles(workout, catalog, completed);
     unassigned += result.unassigned;
     if (!result.muscles.size) continue;
     const key = bySession ? workout.id : bucket(workout.date, progress.period);
@@ -2164,9 +2211,10 @@ function muscleProgressCard(rows, range) {
     }
   }
   const timeline = [...groups.values()];
-  const metric = progress.muscleMetric;
+  const measures = cardio ? cardioMuscleProgressMeasures : muscleProgressMeasures;
+  const metric = Object.hasOwn(measures, progress.muscleMetric) ? progress.muscleMetric : 'total';
   const relative = metric === 'load' || metric === 'reps';
-  const [label, unit] = muscleProgressMeasures[metric];
+  const [label, unit] = measures[metric];
   const average = (row, metric) => row[metric + 'Known'] ? 100 * row[metric + 'Sum'] / row[metric + 'Known'] : null;
   const coverage = (row, metric) => `${fmt.format(row[metric + 'Known'])} su ${fmt.format(row[metric + 'Total'])} serie eq.`;
   const series = Object.entries(muscleGroups).flatMap(([key, name], index) => {
@@ -2177,7 +2225,9 @@ function muscleProgressCard(rows, range) {
       const value = relative ? average(row, metric) : metric === 'frequency' ? row.days.size :
         metric === 'direct' || metric === 'indirect' ? row[metric] : row.direct + row.indirect;
       if (value === null) return [];
-      const note = `${fmt.format(row.direct)} dirette · ${fmt.format(row.indirect)} equivalenti indirette · ${row.days.size} gg${relative ? ' · ' + coverage(row, metric) : ''}`;
+      const involvement = cardio ? `${fmt.format(row.direct)} principali · ${fmt.format(row.indirect)} di supporto` :
+        `${fmt.format(row.direct)} dirette · ${fmt.format(row.indirect)} equivalenti indirette`;
+      const note = `${involvement} · ${row.days.size} gg${relative ? ' · ' + coverage(row, metric) : ''}`;
       return [{ date: group.date, end: group.end, name: group.name, position, value, note }];
     }) }];
   }).filter(line => line.points.length);
@@ -2189,12 +2239,15 @@ function muscleProgressCard(rows, range) {
   };
   return `<details class="card" id="muscle-progress" ${$('#muscle-progress')?.open ? 'open' : ''}>
     <summary class="card-disclosure-title">Gruppi muscolari allenati</summary>
-    <p class="muted">Serie di lavoro eseguite nel periodo. Il grafico usa il raggruppamento scelto in Andamento degli allenamenti.</p>
+    <p class="muted">${cardio ? 'Serie cardio eseguite nel periodo, distinte tra coinvolgimento principale e di supporto.' :
+      'Serie di forza eseguite nel periodo. Seleziona Cardio per consultare le serie cardio.'} Il grafico usa il raggruppamento scelto in Andamento degli allenamenti.</p>
     <div class="fields">
       <label>Tipologia <select data-progress="muscleType">${options({ '': 'Tutte', ...choices(types) }, progress.muscleType)}</select></label>
-      <label>Misura <select data-progress="muscleMetric">${options(Object.fromEntries(Object.entries(muscleProgressMeasures).map(([key, [title]]) => [key, title])), metric)}</select></label>
+      <label>Misura <select data-progress="muscleMetric">${options(Object.fromEntries(Object.entries(measures).map(([key, [title]]) => [key, title])), metric)}</select></label>
     </div>
-    ${unassigned ? empty(`${fmt.format(unassigned)} serie senza profilo muscolare. Puoi collegarle dal menu Modifica nei dettagli della sessione.`) : ''}
+    ${unassigned ? empty(`${fmt.format(unassigned)} serie senza profilo muscolare. ${cardio ?
+      'Per le sessioni GPS puoi scegliere una categoria con profilo da Categoria e record GPS.' :
+      'Puoi collegarle dal menu Modifica nei dettagli della sessione.'}`) : ''}
     ${relative ? '<p class="muted"><small>L’intensità usa il riferimento della serie al momento della registrazione. Le serie senza riferimento restano fuori dalla media.</small></p>' : ''}
     ${visible.length ? chart('muscle-progress', visible, unit, range,
       { bySession, sessionTimeline: timeline, integerTicks: true, hideLegend: true }) :
@@ -2210,9 +2263,11 @@ function muscleProgressCard(rows, range) {
           ${allVisible ? '' : '<path d="M3 3l18 18"/>'}
         </svg></button></li></ul>` : ''}
     ${totals.size ? `<details><summary>Riepilogo del periodo</summary><div class="workout-comparison-table"><table>
-      <thead><tr><th scope="col">Muscolo</th><th scope="col">Dirette</th><th scope="col">Indirette eq.</th><th scope="col">Giorni</th><th scope="col">Intensità carico</th><th scope="col">Ripetizioni relative</th></tr></thead>
+      <thead><tr><th scope="col">Muscolo</th><th scope="col">${cardio ? 'Principali' : 'Dirette'}</th><th scope="col">${cardio ? 'Di supporto' : 'Indirette eq.'}</th><th scope="col">Giorni</th>
+        ${cardio ? '' : '<th scope="col">Intensità carico</th><th scope="col">Ripetizioni relative</th>'}</tr></thead>
       <tbody>${[...totals].map(([key, row]) => `<tr><th scope="row">${muscleGroups[key]}</th><td>${fmt.format(row.direct)}</td>
-        <td>${fmt.format(row.indirect)}</td><td>${row.days.size}</td><td>${intensityCell(row, 'load')}</td><td>${intensityCell(row, 'reps')}</td></tr>`).join('')}</tbody>
+        <td>${fmt.format(row.indirect)}</td><td>${row.days.size}</td>${cardio ? '' :
+          `<td>${intensityCell(row, 'load')}</td><td>${intensityCell(row, 'reps')}</td>`}</tr>`).join('')}</tbody>
       </table></div></details>` : ''}
   </details>`;
 }
@@ -2624,6 +2679,7 @@ const infoSections = [
   ['progressi', 'Progressi', 'Esplora durata, volume e record degli allenamenti.',
     ['Gruppi muscolari allenati', 'In Progressi, apri Gruppi muscolari allenati per vedere in un solo grafico i muscoli coinvolti nelle sessioni del periodo. Puoi scegliere serie dirette, indirette, frequenza o intensità. La frequenza conta i giorni distinti. Tocca il nome di un muscolo nella legenda per nascondere o mostrare la sua linea. Usa l’icona a occhio in fondo alla legenda per nascondere tutte le linee o ripristinarle. Tocca un punto per leggere i valori del muscolo.', 'FitLog conta le serie eseguite con profilo muscolare, compresi i singoli giri dei circuiti guidati. Puoi collegare gli esercizi senza profilo dai dettagli della sessione. L’intensità usa il riferimento archiviato con la serie, oppure quello manuale già disponibile nella sessione storica. Le serie senza riferimento non entrano nella media.'],
     ['Passo e velocità GPS', 'Ogni sessione appare come un singolo punto. Leggi il passo medio in min/km sull’asse sinistro e la velocità media in km/h sull’asse destro. Toccando il punto vedi entrambi i valori e l’eventuale indicazione di rilevazione parziale. Il grafico Dislivello positivo mostra i metri di salita per sessione e segue periodo e categoria cardio. Il riepilogo indica quante sessioni hanno dati di quota.'],
+    ['Profili muscolari cardio', 'Camminata, Corsa e Bicicletta hanno un profilo muscolare predefinito. In Cardio GPS → Gestisci categorie cardio puoi associare uno di questi profili a una categoria personalizzata. Nei Dettagli GPS trovi i gruppi principali e quelli di supporto. In Progressi → Gruppi muscolari allenati, scegli la tipologia Cardio per vedere le serie delle attività con profilo e distinguere muscoli principali e di supporto. FitLog tiene questi dati separati dalle serie di forza e dal punteggio del programma.'],
     ['Categorie e record cardio', 'In Cardio GPS apri il menu ⋯ e scegli Gestisci categorie cardio per creare, rinominare o archiviare una categoria. In Progressi il filtro Categoria cardio si applica al grafico GPS, ai totali e ai record per attività. I Record del periodo seguono le date selezionate. I Record assoluti considerano tutto lo storico. Il record di dislivello positivo indica la maggiore salita accumulata in una singola sessione ammessa ai record. Tocca la freccia di una categoria per consultarli.', 'Le sessioni GPS parziali restano nello storico. Al salvataggio scegli se includerle nei record. Puoi cambiare scelta o categoria dal menu ⋯ nei Dettagli della sessione, alla voce Categoria e record GPS.', 'I migliori 5 e 10 km usano intertempi chilometrici consecutivi. La velocità di punta viene rilevata sulle nuove sessioni quando il GPS fornisce campioni sufficienti, usando un valore sostenuto per almeno tre secondi. In Progressi per esercizio puoi scegliere distanza, passo o velocità per gli esercizi a distanza.'],
     ['Filtri e lettura dei grafici', 'Il periodo iniziale è il mese corrente. Puoi scegliere settimana, anno o un intervallo personalizzato. Il filtro Tipologia di Andamento non modifica il grafico GPS. Il raggruppamento iniziale è per sessione; puoi scegliere anche settimana e mese. I valori sulle tacche verticali sono interi, mentre l’etichetta del punto e Dati del grafico mantengono i decimali quando presenti.'],
     ['Misure dell’allenamento', 'Durata indica il tempo delle sessioni. Volume con carico somma kg × ripetizioni delle serie registrate. Per esempio, 50 kg × 8 ripetizioni contribuiscono 400 kg × rip. Ripetizioni a corpo libero conta quelle degli esercizi a ripetizioni o senza carico; tempo degli esercizi somma la durata delle serie a tempo e distanza. Distanza somma i km, mentre Giri di circuito somma i giri inseriti.', 'Per le schede e le registrazioni manuali con Un giro da ripetere, le misure inserite per giro vengono moltiplicate per il numero di giri. Nei circuiti guidati con più giri, FitLog somma le serie effettivamente spuntate.'],
@@ -4149,13 +4205,17 @@ view.addEventListener('submit', async event => {
   if (form.id === 'cardio-category-form') {
     const name = clean(value('name'));
     const measure = value('measure');
+    const muscleProfile = value('muscleProfile') || '';
     if (!name || !Object.hasOwn(cardioMeasures, measure)) return notify('Inserisci il nome e la misura della categoria.');
     if (state.cardioCategories.some(row => row.id !== cardioCategoryEdit && normalizeName(row.name) === normalizeName(name))) {
       return notify('Esiste già una categoria con questo nome.');
     }
     const edited = state.cardioCategories.find(row => row.id === cardioCategoryEdit);
-    if (edited) Object.assign(edited, { name, measure });
-    else state.cardioCategories.push({ id: id(), name, measure, archived: false });
+    if (muscleProfile && !Object.hasOwn(cardioMuscleProfiles, muscleProfile)) return;
+    if (edited) {
+      Object.assign(edited, { name, measure });
+      if (!Object.hasOwn(cardioMuscleProfiles, edited.id)) edited.muscleProfile = muscleProfile;
+    } else state.cardioCategories.push({ id: id(), name, measure, muscleProfile, archived: false });
     cardioCategoryEdit = '';
     return saveAndRender('Categoria cardio salvata.');
   }

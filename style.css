@@ -344,6 +344,17 @@ textarea { resize: vertical; }
 .pagination button:disabled { opacity: .45; cursor: default; }
 .pagination svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .chart-values { display: flex; gap: .5rem 1rem; flex-wrap: wrap; padding: 0; list-style: none; }
+.muscle-chart-legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; }
+.muscle-chart-legend button {
+  width: 100%; height: 100%; min-height: 2.75rem; min-width: 0;
+  padding: .35rem; gap: .25rem; font-size: clamp(.72rem, 2.5vw, .95rem);
+  justify-content: flex-start; text-align: start; overflow-wrap: anywhere;
+}
+.muscle-chart-legend button span { flex: none; }
+.muscle-chart-legend button[aria-pressed=false] { background: var(--white); box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); text-decoration: line-through; }
+.muscle-chart-legend button[aria-pressed=false] span { opacity: .5; }
+.muscle-chart-legend .muscle-legend-visibility { justify-content: center; }
+.muscle-legend-visibility svg { width: 1.25rem; height: 1.25rem; }
 .effort-rows { display: grid; }
 .effort-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: .75rem; }
 .effort-rows strong { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }

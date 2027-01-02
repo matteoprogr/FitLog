@@ -75,6 +75,7 @@ const entry = (value, check) => object(value) && string(value.id) && Boolean(val
 const catalogEntry = value => isCatalogProfile(value) && value.id.startsWith('custom-');
 const set = value => entry(value, item =>
   ['load', 'reps', 'seconds', 'distance', 'rpe'].every(key => item[key] === '' || number(item[key])) &&
+  (item.intensityReference === undefined || optional(item.intensityReference, reference => number(reference) && reference > 0)) &&
   (item.rir === undefined || item.rir === '' || (number(item.rir) && item.rir <= 10)) &&
   (item.done === undefined || typeof item.done === 'boolean') &&
   (item.circuitRound === undefined || (Number.isSafeInteger(item.circuitRound) && item.circuitRound > 0)));

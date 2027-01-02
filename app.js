@@ -4,7 +4,7 @@ import { clearMealPlanFrom, mealPlanMode, mealsForDate, plannedVersion, removeDa
 import { DAYS, SET_KINDS, WORKOUT_TYPES, customMealPlanExample, importFormats, makeRoutineExport, parseImport, workoutProgramExample } from './imports.js';
 import { PORTION_UNITS, editableFoodPortion, manualItemsForWeek, shoppingResolutionsForWeek, shoppingRows } from './shopping-list.js';
 import { shoppingCategories, shoppingCategory } from './shopping-categories.js';
-import { analyzeWorkoutDesign, analyzeWorkoutWeek, catalogSearchKey, exerciseReference, muscleGroups, plannedEffort, stockExercises, suggestedCatalogProfiles, validateWorkoutDesign } from './workout-design.js';
+import { analyzeWorkoutDesign, analyzeWorkoutWeek, catalogSearchKey, exerciseReference, muscleGroups, performedMuscles, plannedEffort, stockExercises, suggestedCatalogProfiles, validateWorkoutDesign } from './workout-design.js';
 import { compareWorkoutExercises, progressionReview, scoreCriteria, scoreWorkoutWeek } from './workout-planning.js';
 
 const $ = selector => document.querySelector(selector);
@@ -161,7 +161,7 @@ const apkLink = '<a class="button" href="./downloads/FitLog.apk" download>Scaric
 let planEditor = null;
 let mealEdit = '';
 let foodEdit = '';
-let progress = { type: '', period: 'session', metric: 'duration', exercise: '', cardio: '', exerciseCardio: 'distance' };
+let progress = { type: '', period: 'session', metric: 'duration', exercise: '', cardio: '', exerciseCardio: 'distance', muscleMetric: 'total', muscleType: '' };
 const graphFilters = {
   weight: { mode: 'month', custom: customRange() },
   macros: { mode: 'month', custom: customRange() },
@@ -821,6 +821,7 @@ function workoutOverview(item, kind) {
             const done = guide?.done.has(workoutStepKey(exercise.id, set.id));
             return `<tr data-set="${esc(set.id)}"${active && !done && !skipped ? ' data-action="select-workout-set" tabindex="0"' : ''}${currentSet ? ' class="session-set-current" aria-current="step"' : ''}><th scope="row">${index + 1}
           ${saved && set.circuitRound ? `<small>Giro ${set.circuitRound}</small>` : ''}
+          ${saved && set.done !== false && Number.isFinite(set.intensityReference) ? `<small>Rif. ${fmt.format(set.intensityReference)} ${exercise.metric === 'load' ? 'kg' : 'rip.'}</small>` : ''}
           ${currentSet ? '<small>Corrente</small>' : ''}
           ${(skipped && active && !done) || (saved && set.done === false) ? `<small>${skipped ? 'Saltata' : 'Non eseguita'}</small>` : ''}
           ${set.kind && set.kind !== 'Normale' ? `<small>${esc(set.kind)}</small>` : ''}${set.rir != null && set.rir !== '' ? `<small>RIR ${esc(set.rir)}</small>` : set.rpe !== '' ? `<small>RPE ${esc(set.rpe)}</small>` : ''}</th>
@@ -1001,7 +1002,7 @@ function exerciseReferenceLabel(exercise, reference) {
 
 function workoutForm(item, isRoutine, previewMode = '') {
   const setField = (label, key, set, step, max) => numeric(label, key, set[key], 0, step, max);
-  const catalog = isRoutine ? new Map(workoutCatalog().map(entry => [entry.id, entry])) : null;
+  const catalog = isRoutine || previewMode === 'saved' ? new Map(workoutCatalog().map(entry => [entry.id, entry])) : null;
   return `${intro(isRoutine ? 'Progettazione schede' : previewMode ? 'Modifica sessione' :
     state.workouts.some(row => row.id === item.id) ? 'Dettagli sessione' : 'Sessione di allenamento')}
     <form id="workout-form" class="stack${isRoutine ? ' routine-designer' : ''}">
@@ -1055,7 +1056,7 @@ function workoutForm(item, isRoutine, previewMode = '') {
               numeric('Massimale (rip.)', 'max-reps', exercise.maxReps, 1, 1, '', referencePlaceholder)}
             <small data-reference-output>${esc(exerciseReferenceLabel(exercise, reference))}</small>
           </div>` : ''}
-          ${isRoutine ? `<label>Profilo muscolare <select name="catalog-id">
+          ${catalog ? `<label>Profilo muscolare <select name="catalog-id">
             ${options({ '': 'Nessun profilo', ...Object.fromEntries([...catalog].map(([key, entry]) => [key, entry.name])) }, exercise.catalogId ?? '')}
           </select></label>
           ${catalog.has(exercise.catalogId) ? `<small>${esc(catalogDescription(catalog.get(exercise.catalogId)))}</small>` : ''}` : ''}
@@ -1114,6 +1115,7 @@ function draftFrom(source) {
     for (const set of exercise.sets) {
       delete set.done;
       delete set.circuitRound;
+      delete set.intensityReference;
     }
   }
   return copy;
@@ -1138,7 +1140,17 @@ function workoutError(item) {
   return '';
 }
 
+function seriesReference(exercise, workoutId) {
+  return exerciseReference(exercise, state.workouts, workoutId)?.value ?? null;
+}
+
+function recordWorkoutStep(exercise, set, round, reference) {
+  return { exerciseId: exercise.id, setId: set.id, ...(round ? { round } : {}),
+    recordedSet: { ...set, intensityReference: reference } };
+}
+
 function saveCompletedWorkout(item, guided = false) {
+  const existing = state.workouts.some(row => row.id === item.id);
   const slot = state.workoutProgram.find(row => row.id === item.programSlot);
   if (slot && slot.weekday !== weekday(item.date)) delete item.programSlot;
   if (item.programSlot && state.workouts.some(row => row.id !== item.id && row.programSlot === item.programSlot && row.date === item.date)) {
@@ -1150,8 +1162,20 @@ function saveCompletedWorkout(item, guided = false) {
   if (guided) {
     const guide = workoutGuide(item);
     if (guide.round) saveCircuitSets(item, guide);
-    else for (const exercise of item.exercises) {
-      for (const set of exercise.sets) set.done = guide.done.has(workoutStepKey(exercise.id, set.id));
+    else {
+      const performed = new Map(guide.history.map(step => [workoutStepKey(step.exerciseId, step.setId), step.recordedSet]));
+      for (const exercise of item.exercises) {
+        for (const set of exercise.sets) {
+          const key = workoutStepKey(exercise.id, set.id);
+          set.done = guide.done.has(key);
+          if (set.done) set.intensityReference = performed.get(key)?.intensityReference ?? null;
+        }
+      }
+    }
+  } else if (!existing) {
+    for (const exercise of item.exercises) {
+      const reference = seriesReference(exercise, item.id);
+      for (const set of completed(exercise)) set.intensityReference = reference;
     }
   }
   delete item.workoutProgress;
@@ -1181,11 +1205,11 @@ function chartAxis(points, unit, integerTicks, top, paceScale = false) {
   } };
 }
 
-function chart(key, series, unit, range, { bySession = false, integerTicks = false, secondaryUnit, paceSpeedScale = false, groupedBars = false } = {}) {
+function chart(key, series, unit, range, { bySession = false, integerTicks = false, secondaryUnit, paceSpeedScale = false, groupedBars = false, sessionTimeline, hideLegend = false } = {}) {
   const values = series.flatMap(line => line.points).sort((a, b) => a.date.localeCompare(b.date));
   if (!values.length) return empty('Nessun dato per questa vista.');
-  const firstDate = bySession ? values[0].date : range.start;
-  const lastDate = bySession ? values.at(-1).date : range.end;
+  const firstDate = bySession ? sessionTimeline?.[0].date ?? values[0].date : range.start;
+  const lastDate = bySession ? sessionTimeline?.at(-1).date ?? values.at(-1).date : range.end;
   const start = parseDay(firstDate).getTime();
   const end = parseDay(lastDate).getTime();
   const secondaryPoints = series.filter(line => line.secondary).flatMap(line => line.points);
@@ -1203,7 +1227,7 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
   };
   const barSlot = groupedBars ? (right - left) / (barIndex(lastDate) - barIndex(firstDate) + 1) : 0;
   const barWidth = groupedBars ? Math.min(20, barSlot * .78 / series.length) : 0;
-  const sessionCount = bySession ? Math.max(...series.map(line => line.points.length)) : 0;
+  const sessionCount = bySession ? sessionTimeline?.length ?? Math.max(...series.map(line => line.points.length)) : 0;
   const x = (date, index) => {
     if (bySession) return sessionCount === 1 ? middle : left + (right - left) * index / (sessionCount - 1);
     return start === end ? middle : left + (right - left) * (parseDay(date).getTime() - start) / (end - start);
@@ -1258,10 +1282,10 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
       if (!line.points.length) return '';
       const { y } = line.secondary ? secondary : primary;
       const color = colorFor(line, index);
-      return `<polyline points="${line.points.map((point, position) => `${x(point.date, position)},${y(point.value)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="3" ${line.dashed ? 'stroke-dasharray="7 5"' : ''}/>
+      return `<polyline points="${line.points.map((point, position) => `${x(point.date, point.position ?? position)},${y(point.value)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="3" ${line.dashed ? 'stroke-dasharray="7 5"' : ''}/>
         ${line.points.map((point, position) => {
           const label = esc(pointDetail(line, point));
-          return `<g class="chart-point" transform="translate(${x(point.date, position)} ${y(point.value)})" role="button"
+          return `<g class="chart-point" transform="translate(${x(point.date, point.position ?? position)} ${y(point.value)})" role="button"
             tabindex="0" aria-expanded="false" aria-label="${label}" data-point="${label}">
             <circle class="point-hit" r="15" fill="transparent"/>
             <circle class="point-dot" ${point.partial ? `r="5" fill="#fffefa" stroke="${color}" stroke-width="2"` : `r="4" fill="${color}"`}><title>${label}</title></circle></g>`;
@@ -1270,8 +1294,8 @@ function chart(key, series, unit, range, { bySession = false, integerTicks = fal
     <text class="chart-axis" x="${secondary ? 12 : left}" y="337">${dateLabel(firstDate)}</text>
     ${firstDate !== lastDate ? `<text class="chart-axis" x="${secondary ? 628 : right}" y="337" text-anchor="end">${dateLabel(lastDate)}</text>` : ''}
     </svg><div class="point-label" role="status" hidden></div></div>
-    <ul class="chart-values">${series.map((line, index) => `<li><span style="color:${colorFor(line, index)}" aria-hidden="true">●</span> ${esc(line.name)} (${esc(paceSpeedScale ? unit + ' e ' + secondaryUnit : lineUnit(line))})</li>`).join('')}
-    ${values.some(point => point.partial) ? '<li><span class="chart-axis-secondary" aria-hidden="true">○</span> Totale parziale</li>' : ''}</ul>
+    ${hideLegend ? '' : `<ul class="chart-values">${series.map((line, index) => `<li><span style="color:${colorFor(line, index)}" aria-hidden="true">●</span> ${esc(line.name)} (${esc(paceSpeedScale ? unit + ' e ' + secondaryUnit : lineUnit(line))})</li>`).join('')}
+    ${values.some(point => point.partial) ? '<li><span class="chart-axis-secondary" aria-hidden="true">○</span> Totale parziale</li>' : ''}</ul>`}
     <details><summary>Dati del grafico</summary><div data-chart-data>${chartDataPage(key)}</div></details>`;
 }
 
@@ -2087,7 +2111,8 @@ function cardioProgress(history, range) {
     .map(row => ({ date: row.date, name: row.name, partial: row.gps.partial, value: row.gps.seconds / (row.gps.meters / 1000) / 60 }));
   const ascent = rows.filter(row => Number.isFinite(row.gps.ascent))
     .map(row => ({ date: row.date, name: row.name, partial: row.gps.partial, value: Math.round(row.gps.ascent) }));
-  return `<section class="card"><h2>Passo e velocità GPS</h2>
+  return `<details class="card" id="cardio-progress" ${$('#cardio-progress')?.open ? 'open' : ''}>
+    <summary class="card-disclosure-title">Passo e velocità GPS</summary>
     <label>Categoria cardio <select data-progress="cardio">${options({ '': 'Tutte', ...cardioCategoryOptions('', true), uncategorized: 'Senza categoria' }, progress.cardio)}</select></label>
     ${rows.length ? `<ul class="chart-values"><li>Sessioni <strong>${rows.length}</strong></li><li>Distanza totale <strong>${fmt.format(totalKm)} km</strong></li><li>Tempo attivo <strong>${clock(Math.round(totalTime))}</strong></li></ul>` : ''}
     ${chart('cardio-pace', [{ name: 'Passo e velocità media', points }], 'min/km', range, { bySession: true, secondaryUnit: 'km/h', paceSpeedScale: true })}
@@ -2095,7 +2120,101 @@ function cardioProgress(history, range) {
     ${ascent.length ? `<ul class="chart-values"><li>Salita totale <strong>${fmt.format(ascent.reduce((sum, point) => sum + point.value, 0))} m</strong></li><li>Sessioni con dislivello <strong>${ascent.length} / ${rows.length}</strong></li></ul>
       ${chart('cardio-ascent', [{ name: 'Dislivello positivo', points: ascent }], 'm', range, { bySession: true, integerTicks: true })}` : empty('Nessuna sessione con dislivello disponibile nel periodo scelto.')}
     <h3>Record del periodo</h3>${cardioRecordGroups(rows) || empty('Nessuna prestazione ammessa ai record nel periodo scelto.')}
-    <h3>Record assoluti</h3>${cardioRecordGroups(history) || empty('Nessuna prestazione ammessa ai record nello storico.')}</section>`;
+    <h3>Record assoluti</h3>${cardioRecordGroups(history) || empty('Nessuna prestazione ammessa ai record nello storico.')}</details>`;
+}
+
+const muscleProgressMeasures = {
+  total: ['Serie equivalenti', 'serie eq.'], direct: ['Serie dirette', 'serie'],
+  indirect: ['Serie indirette equivalenti', 'serie eq.'], frequency: ['Frequenza', 'giorni'],
+  load: ['Intensità del carico', '%'], reps: ['Ripetizioni rispetto al riferimento', '%']
+};
+const muscleColors = ['#245c4e', '#90509a', '#a34a24', '#2563a6', '#925566', '#597a19', '#b7313e',
+  '#6c4a24', '#18777c', '#5747ad', '#ad6117', '#405a68', '#9d3175'];
+const hiddenProgressMuscles = new Set();
+
+function addMuscleProgress(target, key, muscle, date) {
+  if (!target.has(key)) target.set(key, { ...muscle, days: new Set([date]) });
+  else {
+    const row = target.get(key);
+    for (const [field, value] of Object.entries(muscle)) row[field] += value;
+    row.days.add(date);
+  }
+}
+
+function muscleProgressCard(rows, range) {
+  const catalog = new Map(workoutCatalog().map(entry => [entry.id, entry]));
+  const groups = new Map();
+  const totals = new Map();
+  const bySession = progress.period === 'session';
+  let unassigned = 0;
+  for (const workout of rows) {
+    if (!inRange(workout.date, range) || (progress.muscleType && workout.type !== progress.muscleType)) continue;
+    const result = performedMuscles(workout, catalog, completed);
+    unassigned += result.unassigned;
+    if (!result.muscles.size) continue;
+    const key = bySession ? workout.id : bucket(workout.date, progress.period);
+    if (!groups.has(key)) {
+      const end = bySession ? workout.date : progress.period === 'week' ? nextDate(key, 6) : calendarRange('month', key).end;
+      groups.set(key, { date: bySession ? workout.date : key < range.start ? range.start : key,
+        end: end > range.end ? range.end : end, name: bySession ? workout.name : '', muscles: new Map() });
+    }
+    for (const [muscle, row] of result.muscles) {
+      addMuscleProgress(groups.get(key).muscles, muscle, row, workout.date);
+      addMuscleProgress(totals, muscle, row, workout.date);
+    }
+  }
+  const timeline = [...groups.values()];
+  const metric = progress.muscleMetric;
+  const relative = metric === 'load' || metric === 'reps';
+  const [label, unit] = muscleProgressMeasures[metric];
+  const average = (row, metric) => row[metric + 'Known'] ? 100 * row[metric + 'Sum'] / row[metric + 'Known'] : null;
+  const coverage = (row, metric) => `${fmt.format(row[metric + 'Known'])} su ${fmt.format(row[metric + 'Total'])} serie eq.`;
+  const series = Object.entries(muscleGroups).flatMap(([key, name], index) => {
+    if (!totals.has(key)) return [];
+    return [{ key, name, color: muscleColors[index], dashed: index >= 7, points: timeline.flatMap((group, position) => {
+      const row = group.muscles.get(key);
+      if (!row) return [];
+      const value = relative ? average(row, metric) : metric === 'frequency' ? row.days.size :
+        metric === 'direct' || metric === 'indirect' ? row[metric] : row.direct + row.indirect;
+      if (value === null) return [];
+      const note = `${fmt.format(row.direct)} dirette · ${fmt.format(row.indirect)} equivalenti indirette · ${row.days.size} gg${relative ? ' · ' + coverage(row, metric) : ''}`;
+      return [{ date: group.date, end: group.end, name: group.name, position, value, note }];
+    }) }];
+  }).filter(line => line.points.length);
+  const visible = series.filter(line => !hiddenProgressMuscles.has(line.key));
+  const allVisible = visible.length === series.length;
+  const intensityCell = (row, metric) => {
+    const value = average(row, metric);
+    return value === null ? '—' : `${fmt.format(value)}%<br><small>${coverage(row, metric)}</small>`;
+  };
+  return `<details class="card" id="muscle-progress" ${$('#muscle-progress')?.open ? 'open' : ''}>
+    <summary class="card-disclosure-title">Gruppi muscolari allenati</summary>
+    <p class="muted">Serie di lavoro eseguite nel periodo. Il grafico usa il raggruppamento scelto in Andamento degli allenamenti.</p>
+    <div class="fields">
+      <label>Tipologia <select data-progress="muscleType">${options({ '': 'Tutte', ...choices(types) }, progress.muscleType)}</select></label>
+      <label>Misura <select data-progress="muscleMetric">${options(Object.fromEntries(Object.entries(muscleProgressMeasures).map(([key, [title]]) => [key, title])), metric)}</select></label>
+    </div>
+    ${unassigned ? empty(`${fmt.format(unassigned)} serie senza profilo muscolare. Puoi collegarle dal menu Modifica nei dettagli della sessione.`) : ''}
+    ${relative ? '<p class="muted"><small>L’intensità usa il riferimento della serie al momento della registrazione. Le serie senza riferimento restano fuori dalla media.</small></p>' : ''}
+    ${visible.length ? chart('muscle-progress', visible, unit, range,
+      { bySession, sessionTimeline: timeline, integerTicks: true, hideLegend: true }) :
+      series.length ? empty('Seleziona un muscolo nella legenda per mostrare la sua linea.') :
+      empty(relative ? `Nessun riferimento registrato per ${label.toLocaleLowerCase('it-IT')} nel periodo.` : 'Nessuna serie eseguita con profilo muscolare nel periodo.')}
+    ${series.length ? `<ul class="chart-values muscle-chart-legend" aria-label="Muscoli visibili nel grafico">${series.map(line =>
+      `<li><button type="button" class="secondary" data-action="toggle-progress-muscle" data-key="${line.key}" aria-pressed="${!hiddenProgressMuscles.has(line.key)}">
+        <span style="color:${line.color}" aria-hidden="true">●</span>${esc(line.name)}</button></li>`).join('')}
+      <li><button type="button" class="secondary muscle-legend-visibility" data-action="toggle-progress-muscle" data-key="all"
+        aria-label="Tutte le linee" aria-pressed="${allVisible}" title="${allVisible ? 'Nascondi tutte le linee' : 'Mostra tutte le linee'}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>
+          ${allVisible ? '' : '<path d="M3 3l18 18"/>'}
+        </svg></button></li></ul>` : ''}
+    ${totals.size ? `<details><summary>Riepilogo del periodo</summary><div class="workout-comparison-table"><table>
+      <thead><tr><th scope="col">Muscolo</th><th scope="col">Dirette</th><th scope="col">Indirette eq.</th><th scope="col">Giorni</th><th scope="col">Intensità carico</th><th scope="col">Ripetizioni relative</th></tr></thead>
+      <tbody>${[...totals].map(([key, row]) => `<tr><th scope="row">${muscleGroups[key]}</th><td>${fmt.format(row.direct)}</td>
+        <td>${fmt.format(row.indirect)}</td><td>${row.days.size}</td><td>${intensityCell(row, 'load')}</td><td>${intensityCell(row, 'reps')}</td></tr>`).join('')}</tbody>
+      </table></div></details>` : ''}
+  </details>`;
 }
 
 function charts() {
@@ -2169,6 +2288,7 @@ function charts() {
     ${records.length ? chart('exercise', [{ name: 'Miglior serie del giorno', points: [...bestByDay.values()] }], records[0].unit, range,
       { integerTicks: !distanceExercise || progress.exerciseCardio === 'distance', ...(byPace ? { paceSpeedScale: true, secondaryUnit: 'km/h' } : {}) }) :
       empty(progress.exercise ? 'Nessuna serie disponibile per questo esercizio e questa misura.' : 'Seleziona un esercizio con serie registrate.')}</section>
+    ${muscleProgressCard(rows, range)}
     ${cardioProgress(cardio, range)}</div>`;
 }
 
@@ -2502,6 +2622,7 @@ const infoSections = [
     ['Alimenti, porzioni e preferiti', 'In Modifica pasto tocca il nome o la freccia di un alimento per aprirne i dettagli. Usa quantità e unità separate, scegliendo g, kg, ml, l o pz. Quando cambi la quantità in un’unità compatibile, FitLog ricalcola i nutrienti già disponibili in proporzione. Per esempio, 100 g di pasta con 70 g di carboidrati diventano 84 g di carboidrati a 120 g di pasta.', 'Quando aggiungi un alimento nel diario o in un pasto previsto, apri Usa un alimento già registrato e cerca per nome. Scegli una voce per copiare porzione, calorie e macronutrienti dal diario. Le modifiche alla copia valgono per il pasto che stai compilando. Puoi salvare un pasto nei preferiti o nelle ricette, riusarlo scegliendo il numero di porzioni oppure copiare un pasto passato. Le quantità strutturate e i valori nutrizionali vengono scalati quando cambi il numero di porzioni.'],
     ['Lista della spesa', 'Seleziona una qualsiasi data della settimana. FitLog usa il piano valido per ciascun giorno, comprese le modifiche occasionali, ed esclude i pasti saltati o rimossi. Le quantità compatibili dello stesso alimento si sommano. Per esempio, 40 g e 60 g di avena diventano 100 g. Le quantità sono allineate a destra. Tocca la freccia di una categoria per aprirla o chiuderla. Le voci spuntate passano in Già acquistati, in fondo alla lista. Apri il gruppo e togli la spunta per ripristinare una voce. Le spunte sono salvate per settimana.', 'In Quantità da verificare trovi gli alimenti con porzioni incerte e le descrizioni dei pasti privi di dettagli. Nel menu ⋯ usa Specifica nome e quantità per risolvere tutte le occorrenze della stessa voce da questa settimana in poi. Se inserisci 200 g per due occorrenze di verdure a piacere, la lista avrà 400 g. Puoi correggere la risoluzione, riportarla da verificare o eliminare una singola occorrenza per la settimana.', 'Usa Aggiungi voce per prodotti extra. I nuovi campi partono da 1 pz. Scegli Una tantum o Ricorrente ogni settimana. Le voci ricorrenti compaiono anche nelle settimane successive, con spunte indipendenti. Dal menu puoi correggerle o interromperle dalla settimana selezionata.']],
   ['progressi', 'Progressi', 'Esplora durata, volume e record degli allenamenti.',
+    ['Gruppi muscolari allenati', 'In Progressi, apri Gruppi muscolari allenati per vedere in un solo grafico i muscoli coinvolti nelle sessioni del periodo. Puoi scegliere serie dirette, indirette, frequenza o intensità. La frequenza conta i giorni distinti. Tocca il nome di un muscolo nella legenda per nascondere o mostrare la sua linea. Usa l’icona a occhio in fondo alla legenda per nascondere tutte le linee o ripristinarle. Tocca un punto per leggere i valori del muscolo.', 'FitLog conta le serie eseguite con profilo muscolare, compresi i singoli giri dei circuiti guidati. Puoi collegare gli esercizi senza profilo dai dettagli della sessione. L’intensità usa il riferimento archiviato con la serie, oppure quello manuale già disponibile nella sessione storica. Le serie senza riferimento non entrano nella media.'],
     ['Passo e velocità GPS', 'Ogni sessione appare come un singolo punto. Leggi il passo medio in min/km sull’asse sinistro e la velocità media in km/h sull’asse destro. Toccando il punto vedi entrambi i valori e l’eventuale indicazione di rilevazione parziale. Il grafico Dislivello positivo mostra i metri di salita per sessione e segue periodo e categoria cardio. Il riepilogo indica quante sessioni hanno dati di quota.'],
     ['Categorie e record cardio', 'In Cardio GPS apri il menu ⋯ e scegli Gestisci categorie cardio per creare, rinominare o archiviare una categoria. In Progressi il filtro Categoria cardio si applica al grafico GPS, ai totali e ai record per attività. I Record del periodo seguono le date selezionate. I Record assoluti considerano tutto lo storico. Il record di dislivello positivo indica la maggiore salita accumulata in una singola sessione ammessa ai record. Tocca la freccia di una categoria per consultarli.', 'Le sessioni GPS parziali restano nello storico. Al salvataggio scegli se includerle nei record. Puoi cambiare scelta o categoria dal menu ⋯ nei Dettagli della sessione, alla voce Categoria e record GPS.', 'I migliori 5 e 10 km usano intertempi chilometrici consecutivi. La velocità di punta viene rilevata sulle nuove sessioni quando il GPS fornisce campioni sufficienti, usando un valore sostenuto per almeno tre secondi. In Progressi per esercizio puoi scegliere distanza, passo o velocità per gli esercizi a distanza.'],
     ['Filtri e lettura dei grafici', 'Il periodo iniziale è il mese corrente. Puoi scegliere settimana, anno o un intervallo personalizzato. Il filtro Tipologia di Andamento non modifica il grafico GPS. Il raggruppamento iniziale è per sessione; puoi scegliere anche settimana e mese. I valori sulle tacche verticali sono interi, mentre l’etichetta del punto e Dati del grafico mantengono i decimali quando presenti.'],
@@ -2985,6 +3106,16 @@ view.addEventListener('click', async event => {
     render();
     return $('#weight-chart-options summary')?.focus({ preventScroll: true });
   }
+  if (action === 'toggle-progress-muscle') {
+    if (key === 'all') {
+      if (trigger.getAttribute('aria-pressed') === 'true') Object.keys(muscleGroups).forEach(muscle => hiddenProgressMuscles.add(muscle));
+      else hiddenProgressMuscles.clear();
+    } else if (!Object.hasOwn(muscleGroups, key)) return;
+    else if (hiddenProgressMuscles.has(key)) hiddenProgressMuscles.delete(key);
+    else hiddenProgressMuscles.add(key);
+    render();
+    return view.querySelector(`[data-action="toggle-progress-muscle"][data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  }
   if (action === 'toggle-history') {
     if (expandedHistories.has(key)) expandedHistories.delete(key);
     else expandedHistories.add(key);
@@ -3162,7 +3293,7 @@ view.addEventListener('click', async event => {
       if (!exercise || !set || skipped.has(exercise.id)) return;
       const index = history.indexOf(entries.find(step => step.exerciseId === exercise.id && step.setId === set.id));
       if (index >= 0) history.splice(index, 1);
-      else history.push({ exerciseId: exercise.id, setId: set.id, ...(round ? { round, recordedSet: { ...set } } : {}) });
+      else history.push(recordWorkoutStep(exercise, set, round, seriesReference(exercise, draft.id)));
       draft.workoutProgress = history;
       if (index < 0 && draft.selectedWorkoutSet?.exerciseId === exercise.id && draft.selectedWorkoutSet.setId === set.id) {
         delete draft.selectedWorkoutSet;
@@ -3229,8 +3360,12 @@ view.addEventListener('click', async event => {
         saveAndRender('Completamento in blocco annullato.');
         return view.querySelector('[data-action="complete-workout-sets"]')?.focus({ preventScroll: true });
       }
-      const completed = pending.filter(({ set }) => set).map(({ exercise, set }) =>
-        ({ exerciseId: exercise.id, setId: set.id, bulk: true, ...(round ? { round, recordedSet: { ...set } } : {}) }));
+      const references = new Map();
+      const completed = pending.flatMap(({ exercise, set }) => {
+        if (!set) return [];
+        if (!references.has(exercise.id)) references.set(exercise.id, seriesReference(exercise, draft.id));
+        return [{ ...recordWorkoutStep(exercise, set, round, references.get(exercise.id)), bulk: true }];
+      });
       if (!completed.length) return;
       if (!await confirmAction(trigger, round ? `Completare il giro ${round}?` : 'Segnare tutta la scheda come eseguita?',
         round ? 'Completa giro' : 'Segna tutte come eseguite',
@@ -3504,6 +3639,7 @@ view.addEventListener('click', async event => {
       const previous = exercise.sets.at(-1);
       const set = previous ? { ...previous, id: id() } : baseSet();
       delete set.done;
+      delete set.intensityReference;
       exercise.sets.push(set);
       break;
     }

@@ -1,5 +1,5 @@
 const prefix = 'fitlog-shell-';
-const cacheName = prefix + '145';
+const cacheName = prefix + '151';
 const shell = [
   './', './index.html', './style.css', './app.js', './storage.js', './timer.js', './meal-plan.js', './imports.js', './shopping-list.js', './shopping-categories.js',
   './workout-design.js', './workout-planning.js', './manifest.webmanifest', './icons/fitlog-180.png', './icons/fitlog-192.png',

@@ -130,6 +130,43 @@ export function exerciseReference(exercise, history, excludeId) {
   return best;
 }
 
+export function performedMuscles(workout, catalog, completedSets) {
+  const muscles = new Map();
+  const multiplier = plannedWeight(workout);
+  let unassigned = 0;
+  for (const exercise of workout.exercises) {
+    const sets = completedSets(exercise).filter(set => set.kind !== 'Riscaldamento' && (!exercise.skipped || set.done === true));
+    if (!sets.length || !multiplier) continue;
+    const profile = catalog.get(exercise.catalogId);
+    if (!profile) {
+      unassigned += sets.length * multiplier;
+      continue;
+    }
+    const contributions = [...profile.primary.map(key => [key, 'direct', 1]),
+      ...Object.entries(profile.secondary).map(([key, weight]) => [key, 'indirect', weight])];
+    for (const [key, kind, factor] of contributions) {
+      const row = muscles.get(key) ?? { direct: 0, indirect: 0, ...intensityTotals() };
+      const weight = factor * multiplier;
+      row[kind] += sets.length * weight;
+      for (const set of sets) {
+        const prefix = exercise.metric;
+        if (prefix !== 'load' && prefix !== 'reps') continue;
+        const value = prefix === 'load' ? set.load : set.reps;
+        if (!positive(value)) continue;
+        row[prefix + 'Total'] += weight;
+        const reference = set.intensityReference === undefined ?
+          (prefix === 'load' ? exercise.maxLoad : exercise.maxReps) : set.intensityReference;
+        if (positive(reference)) {
+          row[prefix + 'Known'] += weight;
+          row[prefix + 'Sum'] += weight * value / reference;
+        }
+      }
+      muscles.set(key, row);
+    }
+  }
+  return { muscles, unassigned };
+}
+
 export function plannedEffort(workout) {
   const effort = effortTotals();
   const weight = plannedWeight(workout);

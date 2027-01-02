@@ -189,6 +189,18 @@ textarea { resize: vertical; }
 .design-priority-check { display: flex; align-items: center; gap: .45rem; }
 .design-priority-check input { width: auto; }
 .weekly-muscle-list .design-warning { color: #854125; }
+.weekly-muscle-summary { display: grid; grid-template-columns: .65rem minmax(0, 1fr); align-items: center; gap: .25rem .4rem; list-style: none; }
+.weekly-muscle-summary::-webkit-details-marker { display: none; }
+.weekly-muscle-summary::before { content: ''; width: 0; height: 0; border-block: .3em solid transparent; border-inline-start: .45em solid currentColor; }
+.weekly-muscle-list details[open] > summary::before { transform: rotate(90deg); }
+.weekly-muscle-header { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
+.weekly-muscle-header small { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.weekly-muscle-summary .muscle-volume-bar { grid-column: 2; }
+.weekly-muscle-details { margin: .55rem 0 0 1.05rem; font-size: .85rem; }
+.weekly-muscle-details > div { display: grid; grid-template-columns: minmax(5.5rem, 1fr) minmax(0, 1.45fr); gap: .6rem; padding-block: .3rem; border-top: 1px solid var(--line); }
+.weekly-muscle-details dt { font-weight: 650; }
+.weekly-muscle-details dd { margin: 0; }
+.weekly-muscle-details ul { list-style: none; margin: 0; padding: 0; }
 .design-issues { display: grid; gap: .45rem; list-style: none; padding: 0; }
 .design-issues small { display: block; color: var(--muted); }
 .design-issues button { margin-block-start: .35rem; }
